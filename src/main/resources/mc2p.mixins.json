@@ -1,0 +1,34 @@
+{
+  "required": true,
+  "package": "mc2p.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "AbstractArrowAccessor",
+    "GameRendererAccessor",
+    "GameRendererMixin",
+    "ClientPacketListenerMixin",
+    "EntitySelectorAccessor",
+    "LevelExtractorAccessor",
+    "LivingEntityMixin",
+    "MinecraftMixin",
+    "SaplingBlockAccessor",
+    "TreeGrowerAccessor",
+    "WeatherEffectRendererMixin",
+    "LivingEntityAccessor",
+    "MobAccessor",
+    "AgeableMobAccessor",
+    "ConduitBlockEntityAccessor",
+    "BossHealthOverlayAccessor",
+    "CameraMixin",
+    "LightmapExtractorMixin",
+    "FogRendererMixin",
+    "WaterFogEnvironmentMixin",
+    "SectionOcclusionGraphAccessor",
+    "LevelRendererMixin",
+    "LevelExtractorMixin",
+    "GraphStorageMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

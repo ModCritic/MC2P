@@ -1,0 +1,33 @@
+{
+  "name": "mc2p",
+  "version": "0.1.0+26.4",
+  "description": "(MC)²P: play Minecraft through a mannequin that sees only what its eyes see. The MCP server, plus a setup skill that installs the Fabric mod.",
+  "author": {
+    "name": "ModCritic"
+  },
+  "homepage": "https://github.com/ModCritic/MC2P",
+  "repository": "https://github.com/ModCritic/MC2P",
+  "license": "0BSD",
+  "keywords": [
+    "minecraft",
+    "fabric",
+    "mcp",
+    "game"
+  ],
+  "mcpServers": {
+    "mc2p": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/mcp/server.mjs"
+      ]
+    }
+  },
+  "icon": "./.claude-plugin/icon.png",
+  "network": {
+    "hosts": [
+      "127.0.0.1",
+      "minecraft.wiki",
+      "github.com"
+    ]
+  }
+}

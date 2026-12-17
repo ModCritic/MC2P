@@ -1,0 +1,24 @@
+{
+	"schemaVersion": 1,
+	"id": "mc2p",
+	"version": "${version}",
+	"name": "(MC)²P",
+	"description": "Minecraft Model Context Protocol: lets an AI agent (Claude, ChatGPT, Gemini, Grok or any MCP client) see from and control a Mannequin through vanilla commands.",
+	"icon": "assets/mc2p/icon.png",
+	"license": "0BSD",
+	"environment": "client",
+	"entrypoints": {
+		"client": [
+			"mc2p.hub.Entry"
+		]
+	},
+	"mixins": [
+		"mc2p.mixins.json"
+	],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.4",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

@@ -1,0 +1,16 @@
+{
+  "name": "mc2p",
+  "owner": {
+    "name": "ModCritic"
+  },
+  "metadata": {
+    "description": "(MC)²P, a Minecraft mod and MCP server for playing through a mannequin."
+  },
+  "plugins": [
+    {
+      "name": "mc2p",
+      "source": "./",
+      "description": "(MC)²P: play Minecraft through a mannequin that sees only what its eyes see. The MCP server, plus a setup skill that installs the Fabric mod."
+    }
+  ]
+}

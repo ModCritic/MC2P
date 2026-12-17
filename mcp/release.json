@@ -1,0 +1,12 @@
+{
+  "version": "0.1.0+26.4",
+  "tag": "v0.1.0+26.4",
+  "repo": "ModCritic/MC2P",
+  "jar": "mc2p-0.1.0+26.4.jar",
+  "url": "https://github.com/ModCritic/MC2P/releases/download/v0.1.0%2B26.4/mc2p-0.1.0%2B26.4.jar",
+  "size": 660168,
+  "sha256": "0d484cc3a28eaede2e5133d078b6a31b0bbd66864d6e05617878b20c2d8fbc9e",
+  "minecraft": "26.4",
+  "fabricLoader": ">=0.20.1",
+  "fabricApi": "0.169.3+26.4"
+}

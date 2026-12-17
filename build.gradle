@@ -1,0 +1,65 @@
+plugins {
+	id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+	archivesName = 'mc2p'
+}
+
+dependencies {
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+}
+
+processResources {
+	def version = project.version
+	inputs.property "version", version
+
+	filesMatching("fabric.mod.json") {
+		expand "version": version
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 25
+	it.options.encoding = 'UTF-8'
+}
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_25
+	targetCompatibility = JavaVersion.VERSION_25
+}
+
+loom {
+	runs {
+		client {
+			programArgs "--width", "1280", "--height", "720"
+			vmArgs "-Dmc2p.dev=true" // enables the /dev/* test endpoints; released jars never set it
+			// ./gradlew runClient -PquickPlay=mc2p-test opens that singleplayer world directly
+			if (project.hasProperty("quickPlay")) {
+				programArgs "--quickPlaySingleplayer", project.property("quickPlay").toString()
+			}
+			// 26.4 tries Vulkan before OpenGL once a Vulkan driver is installed. Dev runs pick one explicitly so tests compare
+			// like with like: OpenGL unless -PgraphicsBackend=vulkan.
+			programArgs "--graphicsBackend", project.hasProperty("graphicsBackend") ? project.property("graphicsBackend").toString() : "opengl"
+			// -PhotSwap: a debugger port on 127.0.0.1 only, for dev/HotSwap.java to swap changed method bodies into the
+			// running client
+			if (project.hasProperty("hotSwap")) {
+				vmArgs "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:47890"
+			}
+		}
+	}
+}
+
+jar {
+	from("LICENSE") {
+		rename { "${it}_mc2p" }
+	}
+	from("NOTICE.md") {
+		rename { "NOTICE_mc2p.md" }
+	}
+}
