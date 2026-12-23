@@ -279,6 +279,20 @@ public final class Memory {
 		}
 	}
 
+	/** The same world under a new key: its blocks come along, unless the new key has some of its own. */
+	static void adopt(String oldKey, String newKey) {
+		try {
+			if (Files.isRegularFile(file(oldKey)) && !Files.exists(file(newKey))) {
+				Files.copy(file(oldKey), file(newKey));
+				if (newKey.equals(loadedFor)) {
+					loadedFor = null; // read again
+				}
+			}
+		} catch (java.io.IOException e) {
+			Mc2pClient.LOG.warn("mc2p could not carry the placed-block memory over", e);
+		}
+	}
+
 	private static Path file(String key) {
 		return Bridge.infoFile().resolveSibling("placed").resolve(key.replaceAll("[^A-Za-z0-9._-]", "_") + ".json");
 	}

@@ -76,6 +76,13 @@ def explosion_rig(slabs=False):
     d('setblock -106 121 -46 respawn_anchor[charges=2]', 0.6)
 
 
+def real_use():
+    """The dev player uses the rig's anchor for real. Switching to spectator in the same moment can cancel the click (1 in 4
+    on 2026-12-22, none with 0.05 s between), so it waits."""
+    b('/dev/use', {'x': -106, 'y': 121, 'z': -46, 'face': 'south'})
+    time.sleep(0.2)
+
+
 def crater():
     """Stone blocks gone from the rig's floor (y 118-120) around the anchor."""
     gone = 0
@@ -130,7 +137,7 @@ def case_anchor_overworld():
     drops()
     d('gamemode creative @s', 0.3)
     d('tp @s -103.5 121 -42.5 0 0', 1.0)
-    b('/dev/use', {'x': -106, 'y': 121, 'z': -46, 'face': 'south'})
+    real_use()
     d('gamemode spectator @s', 0.1)  # a creative player picks up drops too
     time.sleep(1.0)
     real_fire = fires()
@@ -174,7 +181,7 @@ def case_anchor_others():
             blast_zombie()
             d('gamemode creative @s', 0.3)
             d('tp @s -103.5 121 -42.5 0 0', 1.0)
-            b('/dev/use', {'x': -106, 'y': 121, 'z': -46, 'face': 'south'})
+            real_use()
             d('gamemode spectator @s', 0.1)
             time.sleep(1.0)
             d('tp @s -101.5 123 -29.5', 0.3)
@@ -209,7 +216,7 @@ def case_anchor_drops():
             drops()
             d('gamemode creative @s', 0.3)
             d('tp @s -103.5 121 -42.5 0 0', 1.0)
-            b('/dev/use', {'x': -106, 'y': 121, 'z': -46, 'face': 'south'})
+            real_use()
             d('gamemode spectator @s', 0.1)
             time.sleep(1.5)
             d('tp @s -101.5 123 -29.5', 0.5)
@@ -233,22 +240,25 @@ def case_anchor_wet():
     out = []
     for who in ('vanilla', 'claude'):
         explosion_rig()
-        d('setblock -107 121 -46 water', 0.5)
         drops()
         if who == 'vanilla':
+            d('setblock -107 121 -46 water', 0.5)
             d('gamemode creative @s', 0.3)
             d('tp @s -103.5 121 -42.5 0 0', 1.0)
-            b('/dev/use', {'x': -106, 'y': 121, 'z': -46, 'face': 'south'})
+            real_use()
             d('gamemode spectator @s', 0.1)
             time.sleep(1.0)
             d('tp @s -101.5 123 -29.5', 0.5)
         else:
             home()
             d('effect give {m} resistance 5 4 true', 0.2)  # survive it: this case is about the blocks
-            act('[aimAtBlock] -106 121 -46, [use]')
+            # The water last: its current reaches Claude in about a second and carried it out of reach (2026-12-24).
+            d('setblock -107 121 -46 water', 0.1)
+            print('    ' + act('[aimAtBlock] -106 121 -46, [use]').replace('\n', ' | ')[:200])
             time.sleep(2.0)
         out.append((crater(), fires(), b('/dev/block', {'x': -106, 'y': 121, 'z': -46}).get('state', '')))
     print('    (crater, fire, the anchor\'s cell after): vanilla %s, Claude\'s %s' % (out[0], out[1]))
+    check('wet anchor: both went off', not any('anchor' in o[2] for o in out), [o[2] for o in out])
     check('wet anchor: nothing broken or lit, as vanilla', out[0][:2] == (0, 0) and out[1][:2] == (0, 0), out)
     d('effect clear {m}', 0.2)
     d('fill -110 121 -50 -100 122 -40 air', 0.3)

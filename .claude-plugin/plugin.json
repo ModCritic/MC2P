@@ -1,6 +1,6 @@
 {
   "name": "mc2p",
-  "version": "0.1.0+26.4",
+  "version": "0.1.1+26.4",
   "description": "(MC)²P: play Minecraft through a mannequin that sees only what its eyes see. The MCP server, plus a setup skill that installs the Fabric mod.",
   "author": {
     "name": "ModCritic"

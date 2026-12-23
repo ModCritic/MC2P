@@ -110,7 +110,11 @@ public final class Avatar {
 			Chat.announce(true);
 		}
 		Inventory.onBind(true);
-		remember();
+		Remember.save(uuid);
+		if (place != null) {
+			Remember.at(place.dim(), place.at());
+		}
+		Body.newBody(place);
 		// A spectating player's feet can be inside a block; the mannequin isn't a spectator and suffocates there (seen 2026-12-09).
 		if (place != null) {
 			return "summoned " + id + " " + place.where() + (place.note() != null ? "; " + place.note() : "");
@@ -154,7 +158,8 @@ public final class Avatar {
 		Motor.reset(m != null ? m.getYRot() : 0f, m != null ? m.getXRot() : 0f);
 		send("data merge entity " + id + " {NoGravity:0b}"); // in case the game closed while it was flying
 		Inventory.onBind(false);
-		remember();
+		Remember.save(uuid);
+		Body.newBody(null);
 		syncLook(false);
 	}
 
@@ -187,67 +192,32 @@ public final class Avatar {
 
 	// ---- which mannequin belongs to which world, so a restart rebinds it ----
 
-	private static String rebindTried;
+	/** Dev only (/dev/world): stands in for the world's key, to test a server whose address changed. */
+	static @Nullable String devKey;
 
 	static String worldKey() {
 		Minecraft mc = Minecraft.getInstance();
+		if (devKey != null) {
+			return devKey;
+		}
 		if (mc.getSingleplayerServer() != null) {
 			return "sp:" + mc.getSingleplayerServer().getWorldData().getLevelName();
 		}
-		return mc.getCurrentServer() != null ? "mp:" + mc.getCurrentServer().ip : null;
+		return mc.getCurrentServer() != null ? mc2p.hub.Hub.serverKey(mc.getCurrentServer()) : null;
 	}
 
-	private static java.nio.file.Path boundFile() {
-		return Bridge.infoFile().resolveSibling("bound.json");
+	/** Dev only: forget which mannequin is bound, as closing the game does. The body, its items and the files stay. */
+	static void devForget() {
+		letGo();
+		Remember.restart();
 	}
 
-	private static void remember() {
-		String key = worldKey();
-		if (key == null) {
-			return;
-		}
-		try {
-			com.google.gson.JsonObject o = java.nio.file.Files.isRegularFile(boundFile())
-				? com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(boundFile())).getAsJsonObject()
-				: new com.google.gson.JsonObject();
-			if (uuid == null) {
-				o.remove(key);
-			} else {
-				o.addProperty(key, uuid.toString());
-			}
-			java.nio.file.Files.createDirectories(boundFile().getParent());
-			java.nio.file.Files.writeString(boundFile(), o.toString());
-		} catch (Exception e) {
-			Mc2pClient.LOG.warn("mc2p could not save the bound mannequin", e);
-		}
-	}
-
-	/** Client tick: after joining a world, rebind the mannequin this world had, once it's loaded. */
-	static void tryRebind() {
-		String key = worldKey();
-		if (uuid != null || key == null || key.equals(rebindTried)) {
-			return;
-		}
-		try {
-			if (java.nio.file.Files.isRegularFile(boundFile())) {
-				var o = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(boundFile())).getAsJsonObject();
-				if (o.has(key)) {
-					UUID id = UUID.fromString(o.get(key).getAsString());
-					for (Entity e : Minecraft.getInstance().level.entitiesForRendering()) {
-						if (id.equals(e.getUUID())) {
-							bind(id);
-							rebindTried = key;
-							Mc2pClient.LOG.info("(MC)²P rebound mannequin {}", id);
-							return;
-						}
-					}
-					return; // not loaded yet; try again next tick
-				}
-			}
-		} catch (Exception e) {
-			Mc2pClient.LOG.warn("mc2p could not read the bound mannequin", e);
-		}
-		rebindTried = key;
+	/** Lets go of the mannequin without touching it: it's in another world. */
+	static void letGo() {
+		uuid = null;
+		cached = null;
+		Body.newBody(null);
+		Motor.reset(0f, 0f);
 	}
 
 	public static void despawn() {
@@ -265,7 +235,7 @@ public final class Avatar {
 			send("data remove storage " + Inventory.storage() + " items");
 		}
 		uuid = null;
-		remember();
+		Remember.save(null);
 		cached = null;
 		Motor.reset(0f, 0f);
 	}
@@ -276,9 +246,38 @@ public final class Avatar {
 		if (mc.getConnection() == null) {
 			return;
 		}
+		if (devLag > 0 || !DELAYED.isEmpty()) {
+			DELAYED.add(java.util.Map.entry(devLag + (devJitter > 0 ? (int) (Math.random() * (devJitter + 1)) : 0) + sendClock, command));
+			return;
+		}
+		sendNow(mc, command);
+	}
+
+	private static void sendNow(Minecraft mc, String command) {
 		expect(command, false);
 		mc.getConnection().send(new ServerboundChatCommandPacket(command));
 		noteEffects(command);
+	}
+
+	/**
+	 * Dev only (/dev/lag): holds each command back this many ticks, plus up to devJitter more at random, in order, so
+	 * singleplayer shows what a server over the internet does: two ticks' commands arriving in one tick, none in the next.
+	 */
+	static int devLag, devJitter;
+	private static final java.util.ArrayDeque<java.util.Map.Entry<Integer, String>> DELAYED = new java.util.ArrayDeque<>();
+	private static int sendClock;
+
+	/** Start of a client tick: sends the held-back commands whose time has come. The first one still waiting holds the rest. */
+	static void tickDelayed() {
+		sendClock++;
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.getConnection() == null) {
+			DELAYED.clear();
+			return;
+		}
+		while (!DELAYED.isEmpty() && DELAYED.peek().getKey() <= sendClock) {
+			sendNow(mc, DELAYED.poll().getValue());
+		}
 	}
 
 	/** An /effect command for the mannequin: its effects are read again on the next tick (Stats and Sight go by them). */

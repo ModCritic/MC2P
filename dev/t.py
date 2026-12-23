@@ -3,7 +3,19 @@ import json, subprocess, sys, time
 import os
 S = os.path.dirname(os.path.abspath(__file__))
 def b(path, body=None):
-    return json.loads(subprocess.run(['python3', '-I', f'{S}/b.py', path, json.dumps(body or {})], capture_output=True, text=True).stdout)
+    """POST to the bridge from this process (starting b.py for each call cost about 80 ms); {} when nothing answers."""
+    import urllib.error, urllib.request
+    with open(os.environ.get('MC2P_BRIDGE_FILE') or os.path.expanduser('~/.mc2p/bridge.json')) as f:
+        info = json.load(f)  # read each time: a restarted game has a new token
+    req = urllib.request.Request(f"http://127.0.0.1:{info['port']}{path}", data=json.dumps(body or {}).encode(), method='POST', headers={
+        'Authorization': 'Bearer ' + info['token'], 'Content-Type': 'application/json', 'X-Mc2p-Agent': os.environ.get('MC2P_AGENT', 'claude')})
+    try:
+        r = urllib.request.urlopen(req, timeout=120).read()
+    except urllib.error.HTTPError as err:
+        r = err.read()
+    r = json.loads(r)
+    r.pop('image', None)
+    return r
 def d(c, wait=0.25): b('/dev/command', {'command': c}); time.sleep(wait)
 def act(chain): r = b('/act', {'chain': chain, 'look': False}); return (r.get('log') or r.get('error') or '').strip()
 def inv(): return b('/inventory').get('items')

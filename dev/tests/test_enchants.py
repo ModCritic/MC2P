@@ -707,7 +707,10 @@ def case_enderman_freeze():
     looks away (EndermanFreezeWhenLookedAt)."""
     stage()
     d('time set midnight', 0.5)
-    d('summon enderman -105.5 121 -51.5 {PersistenceRequired:1b,Tags:["p1"]}', 0.5)
+    # nearly held in place: left to wander, it walked out of the fixed stare before it got angry, which starts over. Not a
+    # speed of 0, which is what frozen() reads.
+    d('summon enderman -105.5 121 -51.5 {PersistenceRequired:1b,Tags:["p1"],attributes:[{id:"minecraft:movement_speed",base:0.01d}]}', 0.5)
+    check('not frozen before the stare', not frozen())
     act('[face north] + [pitch] -5.4')
     got = False
     end = time.time() + 8

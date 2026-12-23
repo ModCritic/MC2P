@@ -67,6 +67,19 @@ public final class Hands {
 		return new Vec3(-Mth.sin(yaw) * Mth.cos(pitch), -Mth.sin(pitch), Mth.cos(yaw) * Mth.cos(pitch));
 	}
 
+	/**
+	 * Where a line from the eyes meets something's hitbox, by ProjectileUtil.getEntityHitResult's rule: with the eyes inside
+	 * it, right there. A line that starts inside a box never enters it, so a zombie standing exactly in the mannequin's
+	 * place couldn't be hit (2026-12-23).
+	 */
+	static java.util.Optional<Vec3> meets(Entity e, double least, Vec3 eye, Vec3 end) {
+		AABB box = e.getBoundingBox().inflate(Math.max(e.getPickRadius(), least));
+		if (box.contains(eye)) {
+			return e.canBePickedFromInside() ? java.util.Optional.of(eye) : java.util.Optional.empty();
+		}
+		return box.clip(eye, end);
+	}
+
 	/** What is under the crosshair: the nearest block within 4.5 and the nearest living thing within 3 in front of it. */
 	static Target target(Mannequin m, ClientLevel level) {
 		Vec3 eye = m.getEyePosition(), dir = look();
@@ -74,7 +87,7 @@ public final class Hands {
 		double limit = bh.getType() == HitResult.Type.BLOCK ? Math.min(ENTITY_REACH, bh.getLocation().distanceTo(eye)) : ENTITY_REACH;
 		Entity best = null;
 		for (Entity e : level.getEntities(m, m.getBoundingBox().expandTowards(dir.scale(ENTITY_REACH)).inflate(1.0), Hands::pickable)) {
-			var hit = e.getBoundingBox().inflate(e.getPickRadius()).clip(eye, eye.add(dir.scale(ENTITY_REACH)));
+			var hit = meets(e, 0, eye, eye.add(dir.scale(ENTITY_REACH)));
 			if (hit.isPresent() && hit.get().distanceTo(eye) < limit) {
 				limit = hit.get().distanceTo(eye);
 				best = e;
@@ -522,7 +535,7 @@ public final class Hands {
 		for (Entity e : level.getEntities(m, m.getBoundingBox().inflate(ENTITY_REACH + 1), x -> x instanceof LivingEntity && which.test(x))) {
 			LivingEntity l = (LivingEntity) e;
 			double off = offCrosshair(l);
-			if (off < bestOff && canHit(m, level, l, eye) && inView(l)) {
+			if (off < bestOff && canHit(m, level, l, eye) && (inView(l) || inOurSpace(m, l))) {
 				best = l;
 				bestOff = off;
 			}
@@ -594,6 +607,14 @@ public final class Hands {
 		return Math.hypot(Mth.wrapDegrees(a[0] - Motor.yaw()), a[1] - Motor.pitch());
 	}
 
+	/**
+	 * Up against the mannequin's own body: a player feels those hits and turns to them, so the aim help may too, in view or
+	 * not (2026-12-23; a zombie at the feet in a 1-wide shaft couldn't be hit by one looking up).
+	 */
+	static boolean inOurSpace(Mannequin m, Entity e) {
+		return e.getBoundingBox().intersects(m.getBoundingBox().inflate(0.1));
+	}
+
 	/** Inside the picture the camera would take now: the FOV option is vertical, the window gives the width. */
 	static boolean inView(Entity e) {
 		Minecraft mc = Minecraft.getInstance();
@@ -634,7 +655,7 @@ public final class Hands {
 			return Dragon.partOnCrosshair(m, d) != null;
 		}
 		Vec3 eye = m.getEyePosition();
-		return e.getBoundingBox().inflate(e.getPickRadius()).clip(eye, eye.add(look().scale(ENTITY_REACH))).isPresent();
+		return meets(e, 0, eye, eye.add(look().scale(ENTITY_REACH))).isPresent();
 	}
 
 	/** One swing, at the given entity or at nothing. */

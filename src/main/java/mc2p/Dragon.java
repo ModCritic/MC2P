@@ -50,7 +50,7 @@ final class Dragon {
 		EnderDragonPart best = null;
 		double bestD = Double.MAX_VALUE;
 		for (EnderDragonPart p : d.getSubEntities()) {
-			var hit = p.getBoundingBox().clip(eye, end);
+			var hit = Hands.meets(p, 0, eye, end);
 			if (hit.isPresent() && hit.get().distanceToSqr(eye) < bestD) {
 				bestD = hit.get().distanceToSqr(eye);
 				best = p;

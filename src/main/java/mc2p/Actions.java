@@ -26,7 +26,7 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class Actions {
 	enum Kind { MOVE, TURN, SCAN, PLAN, AIM_POINT, JUMP_PLACE, BRIDGE, JUMP, SNEAK, WAIT, WAIT_BITE, SLOT, DROP, SWAP, ATTACK, MINE, USE, AIM, AIM_BLOCK, PILLAR, REACT,
-		FLY, STOP_FLY, LAND, FLY_VERT, GLIDE }
+		FLY, STOP_FLY, LAND, FLY_VERT, GLIDE, SNEAK_LOCK, PARKOUR }
 	enum Dir { FORWARD, BACK, LEFT, RIGHT }
 	enum Gait { WALK, RUN, SNEAK, SPRINT_JUMP, JUMP_WALK }
 
@@ -114,6 +114,10 @@ public final class Actions {
 						Double.parseDouble(aim.group(3)), 'n'));
 					continue;
 				}
+				if (Parkour.matches(p)) {
+					step.add(new Spec(p, Kind.PARKOUR, null, null, 0, 0, 0, 'n'));
+					continue;
+				}
 				if (Plans.matches(p)) {
 					step.add(new Spec(p, Kind.PLAN, null, null, 0, 0, 0, 'n'));
 					continue;
@@ -190,6 +194,9 @@ public final class Actions {
 			}
 			case "jump", "space" -> new Spec(raw, Kind.JUMP, null, null, 0, 0, n == null ? 1 : Math.max(1, Math.round(n)), 'n');
 			case "sneak", "crouch", "shift" -> new Spec(raw, Kind.SNEAK, null, null, 0, 0, n == null ? 1 : n, unit == 't' ? 't' : 's');
+			case "sneakon", "crouchon", "startsneaking" -> new Spec(raw, Kind.SNEAK_LOCK, null, null, 0, 0, 1, 'n');
+			case "sneakoff", "crouchoff", "stopsneaking", "standup" -> new Spec(raw, Kind.SNEAK_LOCK, null, null, 0, 0, 0, 'n');
+			case "sneaktoggle", "togglesneak" -> new Spec(raw, Kind.SNEAK_LOCK, null, null, 0, 0, Motor.sneakLocked ? 0 : 1, 'n');
 			case "wait", "idle", "pause" -> new Spec(raw, Kind.WAIT, null, null, 0, 0, n == null ? 1 : n, unit == 't' ? 't' : 's');
 			case "waitbite" -> new Spec(raw, Kind.WAIT_BITE, null, null, 0, 0, n == null ? 30 : n, unit == 't' ? 't' : 's');
 			case "slot", "hotbar" -> new Spec(raw, Kind.SLOT, null, null, 0, 0, n == null ? 1 : n, 'n');
@@ -246,11 +253,18 @@ public final class Actions {
 		int holdFor;
 		boolean leftGround;
 		int airTicks;
+		/** Checks in a row a move made no way while jump was held in water, and the ticks [jump] has held it there. */
+		int stillRising, fluidTicks;
 		int phase, pillared;
 		java.util.Map<Integer, Vision.Mob> seen; // [scan]: each mob's latest sighting on the way round
 		java.util.Map<Integer, Vision.TagSeen> tags; // [scan]: players whose name tag showed through blocks on the way round
 		double baseY;
 		boolean tookOff; // [fly] or [up] started the flight
+		/** [up], [down]: the furthest seen so far, and the tick that was. */
+		double riseSeen;
+		int riseTick;
+		/** How often it went on after coming up short with nothing in the way. */
+		int goOn;
 		double sentAtStart = Double.NaN; // Motor.flySentY when an [up] or [down] began
 		boolean done;
 		String note;
@@ -258,6 +272,7 @@ public final class Actions {
 		java.util.function.Predicate<Entity> wanted; // [attack] with targets: which mobs it may go for (else Body.foe)
 		Plans.Plan plan; // a plan tool, and the child step it is running now
 		Running child;
+		Parkour.Run jump; // [jumpTo], [stepTo], [neo]
 		net.minecraft.core.BlockPos support; // [bridge]: the block the bridge ends at now
 		int swings, idle, away, gone, aiming;
 		final java.util.Set<Integer> unreachable = new java.util.HashSet<>();
@@ -339,6 +354,7 @@ public final class Actions {
 		steps = parsed;
 		stepIndex = -1;
 		active = null;
+		stopWhy = null;
 		log = new StringBuilder();
 		future = new CompletableFuture<>();
 		lastPos = null;
@@ -357,6 +373,9 @@ public final class Actions {
 			Motor.releaseAll();
 			if (active != null) {
 				for (Running r : active) {
+					if (r.jump != null) {
+						r.jump.stop();
+					}
 					if (r.done) {
 						log.append(r.spec.raw).append(" -> ").append(r.note).append('\n');
 					} else {
@@ -370,6 +389,16 @@ public final class Actions {
 		}
 		steps = null;
 		future = null;
+	}
+
+	/** Set while an action runs: the chain ends after this tick's updates, with what just finished in its log. */
+	private static @org.jspecify.annotations.Nullable String stopWhy;
+
+	/** Ends the running chain after this tick (a tool that broke). A planned reaction ([ifHealthBelow]) runs on. */
+	static void stopSoon(String why) {
+		if (busy() && !reacting) {
+			stopWhy = why;
+		}
 	}
 
 	private static long clock;
@@ -449,12 +478,22 @@ public final class Actions {
 			}
 		}
 
-		// Hold whatever keys the step's unfinished actions want this tick.
+		// Hold whatever keys the step's unfinished actions want this tick. Sneak first: a click in the same step reads it
+		// (placing against a furnace), and it used to be let go of until every action had run (2026-12-18).
 		Motor.releaseAll();
+		if (active.stream().anyMatch(r -> !r.done && r.releasedAt < 0 && sneaks(r.spec))) {
+			Motor.sneak = true;
+		}
 		for (Running r : active) {
 			if (!r.done) {
 				update(r, m, delta);
 			}
+		}
+		if (stopWhy != null) {
+			String why = "stopped: " + stopWhy;
+			stopWhy = null;
+			cancel(why);
+			return;
 		}
 		for (Running r : active) {
 			if (!r.done && r.releasedAt < 0) {
@@ -493,12 +532,29 @@ public final class Actions {
 			} else if (fm.isPassenger()) {
 				finish(r, "you can't fly while riding");
 			} else {
+				if (Motor.sneakLocked) {
+					Motor.sneakLocked = false; // in flight a held sneak goes down
+					note("sneak switched off to fly");
+				}
 				Motor.startFlying(fm);
 				r.tookOff = true;
 			}
 			if (fm != null) {
 				r.baseY = Motor.serverPos(fm).y;
 			}
+			if (r.spec.kind == Kind.FLY) {
+				r.sentAtStart = Motor.flySentY();
+			}
+		}
+		if (k == Kind.SNEAK_LOCK) {
+			boolean on = r.spec.amount > 0;
+			if (on && Motor.flying()) {
+				finish(r, "not while flying: held sneak goes down there ([down] n)");
+				return;
+			}
+			Motor.sneakLocked = Motor.sneak = on;
+			finish(r, on ? "sneaking until [sneakOff]" : "standing up again");
+			return;
 		}
 		if (r.spec.kind == Kind.SCAN) {
 			Motor.turn(360f, 0f);
@@ -572,6 +628,10 @@ public final class Actions {
 		}
 	}
 
+	private static boolean sneaks(Spec s) {
+		return s.kind == Kind.SNEAK || s.kind == Kind.MOVE && s.gait == Gait.SNEAK;
+	}
+
 	private static void hold(Spec s) {
 		switch (s.kind) {
 			case MOVE -> {
@@ -609,6 +669,22 @@ public final class Actions {
 		}
 	}
 
+	/** For [fly], [up] and [down]: ticks since the body was last seen getting further. */
+	private static int still(Running r) {
+		if (r.traveled > r.riseSeen + 0.02) {
+			r.riseSeen = r.traveled;
+			r.riseTick = r.ticks;
+		}
+		return r.ticks - r.riseTick;
+	}
+
+	/** Whether the server's answers have caught up with all that was sent, or stopped coming closer to it (late or blocked). */
+	private static boolean settled(Running r, double all, int since) {
+		int still = still(r);
+		return since > 2 && still > 1 && Math.abs(all - r.traveled) < 0.1 && Math.abs(Motor.flyGlideY()) < 0.05
+			|| since > 8 && still > 8 || since > 60;
+	}
+
 	private static void update(Running r, Mannequin m, Vec3 delta) {
 		Spec s = r.spec;
 		r.ticks++;
@@ -617,7 +693,10 @@ public final class Actions {
 				// Done once the take-off's rise has settled: it comes up about a block from the ground.
 				if (!Motor.flying()) {
 					finish(r, "flight ended right away");
-				} else if (r.ticks > 3 && Math.abs(delta.y) < 0.01 || r.ticks > 30) {
+					return;
+				}
+				r.traveled += delta.y;
+				if (settled(r, Motor.flySentY() - r.sentAtStart, r.ticks)) {
 					finish(r, String.format(Locale.ROOT, "flying, %.1f above where you took off", Motor.serverPos(m).y - r.baseY));
 				}
 			}
@@ -638,12 +717,25 @@ public final class Actions {
 				boolean upward = s.dYaw > 0;
 				r.traveled += upward ? delta.y : -delta.y;
 				String did = (r.tookOff ? "took off, " : "") + (upward ? "rose" : "went down");
+				int still = still(r);
 				if (!Motor.flying()) {
 					finish(r, String.format(Locale.ROOT, "%s %.2f blocks and %s", did, r.traveled, upward ? "flight ended" : "landed"));
 					return;
 				}
 				if (r.releasedAt >= 0) {
-					if (Math.abs(delta.y) < 0.01 && r.ticks - r.releasedAt > Motor.latencyTicks + 2 || r.ticks - r.releasedAt > 30) {
+					double all = (Motor.flySentY() - r.sentAtStart) * (upward ? 1 : -1);
+					if (settled(r, all, r.ticks - r.releasedAt)) {
+						if (r.outcome.equals("reached") && s.amount - r.traveled > 0.4) {
+							if (Motor.against(m, upward)) {
+								r.outcome = upward ? "blocked above" : "blocked below"; // all of it was sent before the stop showed
+							} else if (++r.goOn <= 4) {
+								// The game hung for a moment and only the last of the moves sent meanwhile counted: the rest now.
+								r.releasedAt = -1;
+								r.sentAtStart = Motor.flySentY() - r.traveled * (upward ? 1 : -1);
+								r.riseTick = r.ticks;
+								return;
+							}
+						}
 						finish(r, String.format(Locale.ROOT, "%s, %s %.2f blocks", r.outcome, did, r.traveled));
 					}
 					return;
@@ -661,17 +753,13 @@ public final class Actions {
 				}
 				double sent = (Motor.flySentY() - r.sentAtStart) * (upward ? 1 : -1);
 				double coast = Motor.flyGlideY() * (upward ? 1 : -1);
-				if (r.ticks % 10 == 0) {
-					r.stalled = r.ticks >= 20 && r.traveled - r.traveledAtCheck < 0.05;
-					r.traveledAtCheck = r.traveled;
-				}
-				// Blocked first: under a ceiling what's sent keeps adding up while the body stays put. In flight the sent
-				// total leads the seen one by the latency's worth (under a block), so 1.5 ahead means stuck.
-				if (r.stalled || sent - r.traveled > 1.5) {
+				// Blocked means something is there: it stands against it and hasn't moved for 4 ticks. Going by how far the
+				// sent total leads the seen one, 3 ticks of lag or a hitch stopped it halfway as "blocked" (2026-12-24).
+				if (still > 4 && Motor.against(m, upward)) {
 					release(r, upward ? "blocked above" : "blocked below");
 				} else if (sent + coast >= s.amount) {
 					release(r, "reached");
-				} else if (r.ticks > (int) Math.ceil(s.amount / 0.375 * 1.6) + 30) {
+				} else if (r.ticks > (int) Math.ceil(s.amount / 0.375 * 1.6 + 2 * Motor.latencyTicks) + 30 + 40 * r.goOn) {
 					release(r, "gave up (too slow, blocked?)");
 				}
 			}
@@ -704,11 +792,13 @@ public final class Actions {
 					double perTick = v / f; // what we sent this tick, before the server's friction
 					double glide = v / (1 - f);
 					double coast = perTick * Motor.latencyTicks + glide;
-					double speed = Motor.flying() ? (s.gait == Gait.RUN ? 1.09 : 0.545)
+					double speed = Motor.flying() ? (s.gait == Gait.RUN ? 1.09 : 0.545) : Motor.sneak ? 0.0648
 						: s.gait == Gait.RUN || s.gait == Gait.SPRINT_JUMP ? 0.2806 : s.gait == Gait.SNEAK ? 0.0648 : 0.2158;
 					int limit = (int) Math.ceil(s.amount / speed * 1.6) + 30;
 					if (r.ticks % 10 == 0) {
-						r.stalled = r.ticks >= 20 && r.traveled - r.traveledAtCheck < 0.05;
+						// Rising to a pool's rim takes a second or two with no way made forward.
+						boolean still = r.ticks >= 20 && r.traveled - r.traveledAtCheck < 0.05;
+						r.stalled = still && (!Motor.fluidJump || ++r.stillRising > 6);
 						r.traveledAtCheck = r.traveled;
 					}
 					if (r.traveled + coast >= s.amount) {
@@ -718,7 +808,7 @@ public final class Actions {
 						r.traveledAtRelease = r.traveled;
 						release(r, "reached");
 					} else if (r.stalled) {
-						release(r, "blocked");
+						release(r, Motor.atEdge ? "stopped at an edge (sneaking keeps you on it; [stepTo] or a jump goes on)" : "blocked");
 					} else if (r.ticks > limit) {
 						release(r, "gave up (too slow, blocked?)");
 					}
@@ -734,14 +824,33 @@ public final class Actions {
 					r.phase = 1;
 				}
 				if (r.phase == 1 && m.onGround()) {
+					if (!(Inventory.held().getItem() instanceof net.minecraft.world.item.BlockItem)) {
+						finish(r, "pillared up " + r.pillared + "; out of blocks to place");
+						return;
+					}
 					r.baseY = Math.floor(at.y + 1e-4);
+					// Standing on part of a block (deep snow, a slab), the new one goes in the cell above that part, and the feet
+					// have to clear its top: a jump gets 1.25 up (LivingEntity's 0.42 a tick, then 0.08 off and x0.98).
+					var in = net.minecraft.core.BlockPos.containing(at.x, r.baseY + 1e-3, at.z);
+					if (at.y > r.baseY + 0.01 && !level.getBlockState(in).isAir()) {
+						r.baseY += 1;
+						// Farmland, paths, soul sand and 8 layers of snow leave a few ticks to place in; a slow connection uses them up.
+						if (r.baseY + 1 - at.y > (Motor.latencyTicks <= 2 ? 1.13 : 1.07)) {
+							finish(r, "pillared up " + r.pillared + "; you're standing on " + Vision.stateString(level.getBlockState(in))
+								+ ", and a jump from there can't clear a block on top of it: mine it first");
+							return;
+						}
+					}
 					Motor.requestJump();
 					r.airTicks = 0;
 					r.phase = 2;
 				} else if (r.phase == 2) {
+					if (m.onGround() && r.airTicks < 10) {
+						Motor.requestJump(); // held down, as a player does: one press can fall inside the 10 ticks between jumps
+					}
 					if (++r.airTicks > 20) {
 						finish(r, "pillared up " + r.pillared + "; couldn't get high enough to place (something above?)");
-					} else if (at.y >= r.baseY + 1.1 && m.getBoundingBox().minY >= r.baseY + 1.02) {
+					} else if (at.y >= r.baseY + 1.04 && m.getBoundingBox().minY >= r.baseY + 1.02) {
 						// wait for your client's copy too: the in-the-way check uses it, and it trails the server by a few ticks
 						String placed = Hands.place(m, level, creative());
 						if (placed == null || !placed.startsWith("placed")) {
@@ -869,6 +978,27 @@ public final class Actions {
 					return;
 				}
 				boolean onGround = m.onGround();
+				if ((m.isInWater() || m.isInLava()) && r.fluidTicks >= 0) {
+					// Jump in water or lava is a key held, as for a player: it rises, floats, and hops out at a rim it's pushed into.
+					Motor.requestJump();
+					r.airTicks = 0; // bobbing at the surface, the feet leave the water for a few ticks at a time
+					if (++r.fluidTicks >= 20 * (int) s.amount) {
+						finish(r, String.format(Locale.ROOT, "held jump %.1fs in %s: you rise and float while it's held; add a move toward the edge to climb out", r.fluidTicks / 20.0,
+								m.isInWater() ? "water" : "lava"));
+					}
+					return;
+				}
+				if (r.fluidTicks > 0) {
+					if (onGround) {
+						finish(r, "held jump, now out and on the ground");
+						return;
+					}
+					if (++r.airTicks < 20) {
+						Motor.requestJump();
+						return;
+					}
+					r.fluidTicks = -1;
+				}
 				if (!onGround) {
 					r.leftGround = true;
 					r.airTicks++;
@@ -900,6 +1030,16 @@ public final class Actions {
 				} else if (s.amount > 0 && r.ticks >= ticksOf(s) || r.ticks > 1200) {
 					Hands.stopMining(Minecraft.getInstance().level, m);
 					finish(r, String.format(Locale.ROOT, "held %.1fs, not broken yet", r.ticks / 20.0));
+				}
+			}
+			case SNEAK_LOCK -> finish(r, "done"); // finished in begin
+			case PARKOUR -> {
+				if (r.jump == null) {
+					r.jump = new Parkour.Run(s.raw);
+				}
+				String res = r.jump.tick(m, Minecraft.getInstance().level);
+				if (res != null) {
+					finish(r, res);
 				}
 			}
 			case USE -> {
@@ -1163,7 +1303,7 @@ public final class Actions {
 		double edge = (r.support.getX() + 0.5) * dir.getStepX() + (r.support.getZ() + 0.5) * dir.getStepZ() + 0.5;
 		double over = p.x * dir.getStepX() + p.z * dir.getStepZ() - edge; // how far past the edge, along the bridge
 		Motor.turnToPitch((float) (90 - Math.toDegrees(Math.atan(Math.max(over, 0.05) / 2.12))));
-		Motor.sneak = r.spec.unit != 'f' || over > -0.7;
+		Motor.sneak = Motor.sneakLocked || r.spec.unit != 'f' || over > -0.7;
 		if (over < 0.35) { // sneaking stops at the edge itself (Motor.backOffFromEdge), as it does for a player
 			Motor.back = true;
 		}
@@ -1190,7 +1330,7 @@ public final class Actions {
 	 * targets ("[attack] 2 cow") the targets are the foes, any mob at all; without, Body.foe decides.
 	 */
 	private static boolean hittable(Running r, Mannequin m, ClientLevel level, Entity e, Vec3 eye) {
-		return Hands.canHit(m, level, e, eye) && (wanted(r, e) ? Hands.inView(e) : Hands.onCrosshair(m, e));
+		return Hands.canHit(m, level, e, eye) && (wanted(r, e) ? Hands.inView(e) || Hands.inOurSpace(m, e) : Hands.onCrosshair(m, e));
 	}
 
 	private static boolean wanted(Running r, Entity e) {

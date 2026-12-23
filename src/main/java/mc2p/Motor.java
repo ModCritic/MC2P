@@ -27,6 +27,11 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class Motor {
 	public static boolean forward, back, left, right, sprint, sneak;
+	/**
+	 * Sneak switched on ([sneakOn]), as with vanilla's "Sneak: Toggle" setting: it stays down through turns, waits and
+	 * whole chains until it's switched off, the mannequin takes off, or it's a new body (2026-12-22).
+	 */
+	public static boolean sneakLocked;
 	/** The jump key held: rising while flying (a one-tick press is jumpRequested). */
 	public static boolean up;
 	/** While right click is held on an item: vanilla scales movement by the item's USE_EFFECTS speed (0.2 for most) and stops sprinting. */
@@ -45,7 +50,33 @@ public final class Motor {
 	/** Swimming (Player.isSwimming), and the estimate of the server's vertical speed it steers. */
 	private static boolean swimming;
 	private static double vy, lastServerY = Double.NaN;
+	/** Jump was held in water or lava last tick: it rises, and hops out at a rim (LivingEntity.aiStep, jumpOutOfFluid). */
+	public static boolean fluidJump;
+	/** vy is this body's speed as worked out here since its last rise by jump, through the air too. */
+	private static boolean vyKnown;
+
+	/** How deep the feet are in a fluid with the body at the server's position (EntityFluidInteraction's height). */
+	private static double depthAt(Mannequin m, net.minecraft.world.phys.AABB body, net.minecraft.tags.TagKey<net.minecraft.world.level.material.Fluid> tag) {
+		double top = body.minY;
+		net.minecraft.world.phys.AABB b = body.deflate(0.001);
+		for (BlockPos p : BlockPos.betweenClosed(BlockPos.containing(b.minX, b.minY, b.minZ), BlockPos.containing(b.maxX, b.maxY, b.maxZ))) {
+			var fluid = m.level().getFluidState(p);
+			if (fluid.typeHolder().is(tag)) {
+				top = Math.max(top, p.getY() + fluid.getHeight(m.level(), p));
+			}
+		}
+		return top - body.minY;
+	}
 	private static long jumpCooldownUntilTick;
+	/**
+	 * A jump was sent and hasn't been seen to land. The client's onGround stays true until the server's answer comes back,
+	 * and a quiet sneak step in that time (/tp to the old height; TeleportCommand.java:259 zeroes the vertical motion)
+	 * cancelled the jump: sneak and jump together never left the ground (2026-12-18).
+	 */
+	private static boolean jumping, jumpSeen;
+	/** The last tick's sneak was held back by an edge. */
+	static boolean atEdge;
+	private static long jumpedAt;
 	private static long tick;
 
 	/**
@@ -61,7 +92,7 @@ public final class Motor {
 	private Motor() {}
 
 	public static void reset(float newYaw, float newPitch) {
-		forward = back = left = right = sprint = sneak = false;
+		forward = back = left = right = sprint = sneak = sneakLocked = false;
 		jumpRequested = false;
 		yaw = targetYaw = newYaw;
 		pitch = targetPitch = newPitch;
@@ -69,14 +100,19 @@ public final class Motor {
 		vx = vz = 0;
 		movedX = movedZ = 0;
 		sentPose = "";
+		creepTo = null;
+		jumping = false;
 		sentInvulnerable = null;
 		swimming = false;
+		fluidJump = false;
+		vyKnown = false;
 		flying = false;
 		up = false;
 	}
 
 	public static void releaseAll() {
-		forward = back = left = right = sprint = sneak = up = false;
+		forward = back = left = right = sprint = up = false;
+		sneak = sneakLocked;
 		jumpRequested = false;
 	}
 
@@ -130,6 +166,65 @@ public final class Motor {
 			Quiet.step(m, quietPos);
 		}
 		return allowed;
+	}
+
+	/** Where Parkour wants the feet: sneaked to exactly, one careful step a tick; null once there. */
+	static @org.jspecify.annotations.Nullable Vec3 creepTo;
+	/** Why it can't get there. */
+	static @org.jspecify.annotations.Nullable String creepBlocked;
+
+	/** A plan's facing for this tick (its turns are within turnSpeed already). */
+	static void setYaw(float y) {
+		yaw = targetYaw = y;
+	}
+
+	/**
+	 * One sneaking step toward creepTo, by /tp like quietStep, but following the floor: up to 0.6 up or down, as legs do
+	 * (Entity.maxUpStep). It never goes where there's no floor within that.
+	 */
+	private static void creep(Mannequin m, String target) {
+		Vec3 at = quietPos != null ? quietPos : serverPos(m);
+		if (quietPos == null) {
+			Avatar.send("data modify entity " + target + " Motion[0] set value 0d");
+			Avatar.send("data modify entity " + target + " Motion[2] set value 0d");
+		}
+		double dx = creepTo.x - at.x, dz = creepTo.z - at.z, left = Math.hypot(dx, dz);
+		double most = Stats.value(Attributes.MOVEMENT_SPEED) * Stats.value(Attributes.SNEAKING_SPEED) * 0.98 / (1 - 0.6 * 0.91);
+		if (left > most) {
+			dx *= most / left;
+			dz *= most / left;
+		}
+		double x = at.x + dx, z = at.z + dz, w = 0.3 - 1.0E-5;
+		var level = m.level();
+		double floor = Double.NEGATIVE_INFINITY;
+		for (var shape : level.getBlockCollisions(m, new net.minecraft.world.phys.AABB(x - w, at.y - 0.6 - 1.0E-5, z - w, x + w, at.y + 0.6 + 1.0E-5, z + w))) {
+			double t = shape.max(net.minecraft.core.Direction.Axis.Y);
+			if (t <= at.y + 0.6 + 1.0E-5) {
+				floor = Math.max(floor, t);
+			}
+		}
+		if (floor == Double.NEGATIVE_INFINITY) {
+			creepBlocked = "no floor on the way";
+		} else if (!level.noCollision(m, new net.minecraft.world.phys.AABB(x - w, floor + 1.0E-4, z - w, x + w, floor + 1.5, z + w))) {
+			creepBlocked = "something is in the way";
+		}
+		if (creepBlocked != null) {
+			creepTo = null;
+			return;
+		}
+		quietPos = new Vec3(x, floor, z);
+		Avatar.send(String.format(java.util.Locale.ROOT, "tp %s %.5f %.5f %.5f", target, x, floor, z));
+		double moved = Math.hypot(dx, dz);
+		movedX = dx;
+		movedZ = dz;
+		quietDist += moved;
+		if (quietDist > quietNextStep) {
+			quietNextStep = (int) quietDist + 1;
+			Quiet.step(m, quietPos);
+		}
+		if (left <= most) {
+			creepTo = null;
+		}
 	}
 
 	/** Riding: the boat turned under the mannequin, which turns with it (AbstractBoat.positionRider). */
@@ -392,6 +487,20 @@ public final class Motor {
 			return;
 		}
 
+		if (Parkour.playing || creepTo != null) {
+			// An exact jump, or the careful steps to and from one: Parkour sends the jump's moves itself.
+			vx = vz = 0;
+			lastServerY = serverPos(m).y;
+			setPose(m, target, Parkour.playing ? net.minecraft.world.entity.Pose.STANDING : net.minecraft.world.entity.Pose.CROUCHING);
+			if (Parkour.playing) {
+				quietPos = null;
+			} else {
+				creepBlocked = null;
+				creep(m, target);
+			}
+			return;
+		}
+
 		boolean onGround = m.onGround();
 		float blockFriction = onGround ? groundFriction(m) : 1.0f;
 		boolean inWater = m.isInWater(), inLava = !inWater && m.isInLava();
@@ -447,6 +556,19 @@ public final class Motor {
 			mz += iz * cos + ix * sin;
 		}
 
+		// LivingEntity.aiStep: in water or lava over the feet (0.4 deep when standing on something) jump is 0.04 of rise a
+		// tick while it's held, and no jump off the ground. Until 2026-12-23 it did nothing off the ground, so the mannequin
+		// couldn't get out of a pool and drowned.
+		net.minecraft.world.phys.AABB body = m.getBoundingBox().move(serverPos(m).subtract(m.position()));
+		// By the server's position alone: the client's own inWater comes a few ticks late, and a fall back in sank deep.
+		double water = depthAt(m, body, net.minecraft.tags.FluidTags.WATER);
+		double depth = water > 0 ? water : depthAt(m, body, net.minecraft.tags.FluidTags.LAVA);
+		boolean drag = water > 0; // which of the two slows it
+		boolean wasFluidJump = fluidJump;
+		fluidJump = jumpRequested && depth > (onGround ? m.getFluidJumpThreshold() : 0);
+		if (fluidJump) {
+			jumpRequested = false; // held for this tick only: whoever holds it asks again
+		}
 		boolean jumpNow = jumpRequested && onGround && tick >= jumpCooldownUntilTick;
 		if (jumpNow) {
 			if (sprinting) {
@@ -457,10 +579,32 @@ public final class Motor {
 			Hunger.exhaust(sprinting ? 0.2f : 0.05f);
 			jumpRequested = false;
 			jumpCooldownUntilTick = tick + 10; // vanilla noJumpDelay
+			jumping = true;
+			jumpSeen = false;
+			jumpedAt = tick;
 		}
 
 		Vec3 sp = serverPos(m);
-		if (swimming) {
+		double rose = Double.isNaN(lastServerY) ? 0 : sp.y - lastServerY; // what the server moved it last tick
+		if (fluidJump && !wasFluidJump && !swimming && !vyKnown) {
+			vy = Math.max(-0.2, drag ? rose * 0.8 - 0.005 : rose * 0.5 - 0.02); // where the rise starts from
+		}
+		vyKnown = fluidJump || vyKnown && !onGround && !swimming;
+		if (fluidJump) {
+			vy += 0.04;
+		}
+		// LivingEntity.jumpOutOfFluid: against something, with room 0.6 higher up and no water there, it hops out.
+		if ((fluidJump || swimming) && hasInput && depth > 0) {
+			net.minecraft.world.phys.AABB over = body.move(mx, 0.6 + vy - rose, mz);
+			if (!m.level().noCollision(m, body.move(mx, 0, mz)) && m.level().noCollision(m, over) && !m.level().containsAnyLiquid(over)) {
+				vy = 0.3;
+				Avatar.send("data modify entity " + target + " Motion[1] set value 0.3d");
+			}
+		}
+		if (fluidJump && !swimming) {
+			Avatar.send("data modify entity " + target + " Motion[1] set value " + Avatar.fmt(vy) + "d");
+			vy = drag ? vy * 0.8 - 0.005 : vy * 0.5 - 0.02; // travelInWater, travelInLava
+		} else if (swimming) {
 			// Player.travel while swimming: the vertical motion moves toward the look's y, by 0.06 a tick (0.085 looking
 			// down past -0.2), when looking level or down or with water above the head; travelInWater then keeps 0.8 of
 			// it and takes gravity/16 for an entity the server doesn't know is sprinting (getFluidFallingAdjustedMovement).
@@ -471,33 +615,45 @@ public final class Motor {
 			}
 			vy = vy * 0.8 - 0.005;
 		} else if (!Double.isNaN(lastServerY)) {
-			vy = sp.y - lastServerY; // what the server moved it last tick: where a swim starts from
+			vy = vyKnown ? (vy - 0.08) * 0.98 : rose; // travelInAir; else where a swim starts from
 		}
 		lastServerY = sp.y;
 
 		if (hasInput && sprinting && onGround) {
 			Hunger.exhaust(0.1f * (float) Math.sqrt(mx * mx + mz * mz));
 		}
+		if (jumping) {
+			jumpSeen |= !onGround;
+			if (jumpSeen && onGround || !jumpSeen && tick - jumpedAt > latencyTicks + 6 || tick - jumpedAt > 60) {
+				jumping = false; // landed, or it never left the ground (a ceiling)
+			}
+		}
+		// The ground is judged under where the steps put it, or where the server had it last: the client's onGround for the
+		// mannequin comes with its teleport packets, late, and could drop for a tick. One tick by Motion is a heard step,
+		// and at an edge a step off it (2026-12-22).
+		net.minecraft.world.phys.AABB stand = m.getBoundingBox().move((quietPos != null ? quietPos : sp).subtract(m.position()));
+		boolean grounded = onGround || (quietPos != null || sneak && !inWater && !inLava) && !m.level().noCollision(m, stand.move(0, -0.05, 0));
 		// Sneaking on the ground stops at edges: vanilla does it in Player.maybeBackOffFromEdge, which a mannequin
-		// doesn't run, so the same trimming happens here, glide included (since 2026-11-30).
+		// doesn't run, so the same trimming happens here, glide included (since 2026-11-30). It has to go by the same ground
+		// as the step below: by the client's onGround alone, a tick with that false walked off the edge (2026-12-18).
+		// Player.isAboveGround: on the way down a small step still counts.
 		boolean trimmed = false;
-		if (sneak && onGround && !jumpNow && (mx != 0 || mz != 0)) {
+		if (sneak && !jumpNow && !jumping && (mx != 0 || mz != 0) && (grounded || !canFall(m, stand, 0, 0, m.maxUpStep()))) {
 			double[] c = backOffFromEdge(m, mx, mz);
 			trimmed = c[0] != mx || c[1] != mz;
 			mx = c[0];
 			mz = c[1];
 		}
-		// Once stepping quietly, the ground is judged under where the steps put it: the client's onGround for the
-		// mannequin comes with its teleport packets and could drop for a tick, and one tick by Motion is a heard step.
-		boolean grounded = onGround || quietPos != null
-			&& !m.level().noCollision(m, m.getBoundingBox().move(quietPos.subtract(m.position())).move(0, -0.05, 0));
+		atEdge = trimmed;
 		if (sneak && hasInput && Boolean.getBoolean("mc2p.dev") && !(grounded && !jumpNow)) {
 			Mc2pClient.LOG.info("quiet: a sneak tick by Motion (client onGround {}, quiet {})", onGround, quietPos != null);
 		}
-		if (sneak && grounded && !jumpNow && (mx != 0 || mz != 0)) {
+		if (sneak && grounded && !jumpNow && !jumping && (mx != 0 || mz != 0)) {
 			Vec3 moved = quietStep(m, target, mx, mz);
 			mx = moved.x;
 			mz = moved.z;
+		} else if (quietPos != null && sneak && hasInput && grounded && !jumpNow && !jumping) {
+			// Held back by an edge: it stands where the last step put it, and the next step goes on from there.
 		} else {
 			if (quietPos != null) {
 				quietPos = null; // walking again: the server moves it, and its steps are heard
@@ -566,11 +722,13 @@ public final class Motor {
 		flying = true;
 		flySent = true;
 		swimming = false;
+		fluidJump = false;
+		vyKnown = false;
 		quietPos = null;
 		Vec3 sp = serverPos(m);
 		flyVy = !Double.isNaN(lastServerY) ? sp.y - lastServerY : 0; // flight keeps the speed it had
 		flyAirborne = !m.onGround();
-		flyTakeoffTicks = 10;
+		flyTakeoffTicks = 10 + (int) Math.ceil(latencyTicks * 1.5);
 		if (m.onGround()) {
 			flyVy = Math.max(jumpPower(m), flyVy);
 		}
@@ -586,6 +744,11 @@ public final class Motor {
 		up = false;
 		vy = flyVy;
 		Avatar.send("data merge entity " + m.getUUID() + " {NoGravity:0b,fall_distance:0d}");
+	}
+
+	/** Whether something solid is right above the body, or right below it, where the server has it. */
+	static boolean against(Mannequin m, boolean above) {
+		return !m.level().noCollision(m, m.getBoundingBox().move(serverPos(m).subtract(m.position())).move(0, above ? 0.1 : -0.1, 0));
 	}
 
 	/**

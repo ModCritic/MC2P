@@ -44,7 +44,7 @@ final class WikiTarget {
 		Entity best = null;
 		for (Entity e : mc.level.getEntities(m, m.getBoundingBox().expandTowards(dir.scale(RANGE)).inflate(1.0),
 				x -> Hands.pickable(x) || x instanceof ItemEntity)) {
-			var hit = e.getBoundingBox().inflate(Math.max(e.getPickRadius(), e instanceof ItemEntity ? 0.1 : 0)).clip(eye, end);
+			var hit = Hands.meets(e, e instanceof ItemEntity ? 0.1 : 0, eye, end);
 			if (hit.isPresent() && hit.get().distanceTo(eye) < limit) {
 				limit = hit.get().distanceTo(eye);
 				best = e;

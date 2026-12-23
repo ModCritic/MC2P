@@ -49,7 +49,7 @@ def claude_line(title):
 
 def check(name, ok, info=''):
     results.append((name, bool(ok)))
-    print('%-34s %s %s' % (name, 'PASS' if ok else 'FAIL', str(info)[-300:]))
+    print('%-34s %s %s' % (name, 'PASS' if ok else 'FAIL', str(info)[-900:]))
 
 
 def wait_award(aid, secs=4.0):

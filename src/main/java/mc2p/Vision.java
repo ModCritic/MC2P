@@ -108,6 +108,7 @@ public final class Vision {
 		out.append(String.format(Locale.ROOT, "facing %s (yaw %.0f), looking %s, feet at %d %d %d%n",
 			Bridge.facing(c.yaw), Mth.wrapDegrees(c.yaw), pitchWords(c.pitch), feet.getX(), feet.getY(), feet.getZ()));
 		out.append(currentLine(level, feet, c.yaw));
+		out.append(Drops.line(c, level));
 		out.append(String.format(Locale.ROOT, "%d distinct blocks visible within %.0f (sampled %dx%d). Offsets: f forward, r right, u up, from your feet.%n",
 			blocks.size(), RANGE, gridW, gridH));
 

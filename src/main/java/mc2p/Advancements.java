@@ -211,7 +211,7 @@ public final class Advancements {
 		} catch (Exception e) {
 			Mc2pClient.LOG.warn("mc2p advancements: couldn't read the local copy", e);
 		}
-		Feedback.expect("commands.data.storage.query", 4000).whenComplete((reply, err) -> mc.execute(() -> {
+		Feedback.expectStorage(storage(), -1, 4000).whenComplete((reply, err) -> mc.execute(() -> {
 			if (reply != null) {
 				try {
 					Object[] args = ((TranslatableContents) firstTranslatable(reply).getContents()).getArgs();

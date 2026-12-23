@@ -42,7 +42,7 @@ MCP client ──stdio MCP──> mcp/server.mjs ──HTTP 127.0.0.1:47811─�
 
 ## Install
 
-Needs Minecraft **26.4** with Fabric Loader **0.20.1+** and Fabric API **0.169.3+26.4**, and Node.js for the MCP
+Needs Minecraft **26.4** (or a 26.4.x update) with Fabric Loader **0.20.1+** and Fabric API **0.169.3+26.4**, and Node.js for the MCP
 server.
 
 **With Claude Code**, the plugin brings the MCP server and a setup skill:
@@ -58,7 +58,7 @@ instance's mods folder, and installs the release jar there after checking its SH
 
 1. The mod: `node mcp/setup.mjs install <your instance's mods folder>` downloads the release jar from GitHub and checks
    its SHA-256 and size against `mcp/release.json` before copying it in. Or build it: `JAVA_HOME=<a JDK 25> ./gradlew
-   build` gives `build/libs/mc2p-0.1.0+26.4.jar`, byte for byte the release jar (the Mojang launcher's own runtime at
+   build` gives `build/libs/mc2p-0.1.1+26.4.jar`, byte for byte the release jar (the Mojang launcher's own runtime at
    `~/.minecraft/runtime/java-runtime-epsilon/linux/java-runtime-epsilon` is a full JDK 25).
 2. In Prism Launcher (or any launcher with Fabric): a 26.4 instance with Fabric Loader, and Fabric API and the mod in
    its `mods` folder.
@@ -66,6 +66,10 @@ instance's mods folder, and installs the release jar there after checking its SH
    For Claude Code without the plugin: `claude mcp add mc2p -- node "/path/to/MC2P/mcp/server.mjs"`.
 4. In Minecraft, the (MC)²P button right of Quit Game on the title screen (or `/mc2p config` in a world) sets the
    agent's name and skin. See Settings.
+
+**Updating:** with the plugin, run `claude plugin marketplace update mc2p` and `claude plugin update mc2p@mc2p` in a
+terminal, start Claude Code again, and ask it to set up (MC)²P. By hand, update your copy of this repository and run
+`node mcp/setup.mjs install <mods folder> --replace`, which swaps the old jar for the new one.
 
 ## Settings
 
@@ -90,7 +94,7 @@ instance's mods folder, and installs the release jar there after checking its SH
 
 | Tool | What it does |
 |---|---|
-| `mc2p_status` | In a world? OP? Paused? Mannequin position, facing, health. |
+| `mc2p_status` | In a world? OP? Paused? Mannequin position, facing, health; your coordinates, distance and direction from it. |
 | `mc2p_spawn` | Summon a mannequin where a player would spawn: the world spawn, or its bed or respawn anchor (optional `skin`: a username). |
 | `mc2p_act` | Run an action chain, then look. |
 | `mc2p_look` | Picture from its eyes (default 1280 wide, JPEG) plus what's in it (see Perception). |
@@ -110,8 +114,17 @@ instance's mods folder, and installs the release jar there after checking its SH
 
 Every result also lists what was heard or seen since the previous call.
 
-In-game client commands do the same: `/mc2p spawn [skin]`, `/mc2p act <chain>`, `/mc2p watch`,
-`/mc2p despawn`, `/mc2p status`, and `/mc2p config` opens the settings.
+You can type these in the game's chat yourself:
+
+| Command | What it does |
+|---|---|
+| `/mc2p tp` | Teleport the mannequin to you with its items, from any distance or dimension. Only you can: the agent has no tool for it. |
+| `/mc2p spawn [skin]` | Summon a new mannequin. |
+| `/mc2p watch` | Show the mannequin's view on your screen, or switch back. |
+| `/mc2p act <chain>` | Run an action chain. |
+| `/mc2p status` | Print the status. |
+| `/mc2p despawn` | `/kill` the mannequin. |
+| `/mc2p config` | Open the settings. |
 
 ### Action chains
 
@@ -129,6 +142,9 @@ In-game client commands do the same: `/mc2p spawn [skin]`, `/mc2p act <chain>`, 
 | Move | `forwardWalk` `forwardRun` `sprintJump` `forwardSneak` `backWalk` `backSneak` `leftStrafe` `rightStrafe` `leftSneak` `rightSneak` | blocks (`2s` = seconds, `40t` = ticks) |
 | Look | `turnLeft` `turnRight` `lookUp` `lookDown` | degrees (default 90) |
 | Other | `jump`, `sneak`, `wait` | jumps / seconds / seconds |
+| Sneak toggle | `sneakOn`, `sneakOff` | none; stays on through later chains, as a player's sneak toggle does |
+| Exact jumps | `jumpTo x y z`, `stepTo x z`, `neo` (`neo left`, `neo right`) | the block to land on |
+| Flight | `fly`, `up`, `down`, `land`, `stopFlying` (while you're in creative), `glide` (with an elytra) | `up` and `down`: blocks |
 | Hands | `attack n`, `mine`, `use`, `aimAt f r u`, `aimAtBlock x y z`, `pillar`, `slot`, `drop`, `dropAll`, `swapHands` | `attack 3` swings up to 3 times; `mine 2s` and `use 0.6s` hold for a time; `slot` 1-9; `drop` a count |
 
 The hands follow a player's rules: 4.5 blocks of reach (3 for mobs), vanilla's mining time for the
@@ -141,7 +157,8 @@ turned toward the mannequin before it reports it can't see the block.
 `[attack] n` swings up to n times, each at full charge (0.6 s apart with a sword). It hits what's
 under the crosshair; with nothing there, aim assist takes a foe within reach (3 blocks) that has
 some part inside the camera's view and not behind a block, and keeps turning toward a visible
-point of it between swings, at a mouse-flick speed. A foe is a hostile mob, or a player other
+point of it between swings, at a mouse-flick speed. A foe pressed right up against the mannequin's
+body counts even out of view, since a player would feel the hits and look. A foe is a hostile mob, or a player other
 than you who has hit this mannequin since it spawned. The agent still has to walk up and face it
 first. It sticks with its target until that one dies, another foe steps in front of it, or it
 backs off (out of reach for over 1.5 s, as a skeleton does); a knocked-back zombie walks back in
@@ -182,6 +199,24 @@ row). They stop with the reason at lava, water, a drop, something in the way, or
 
 `[scan]` turns the mannequin once all the way round at the same capped speed and lists every mob a look would have shown at some facing on the way (Vision.visibleMobsFacing: the aim assist's field-of-view test plus the looks' line-of-sight check).
 
+`[jumpTo] x y z` lands on top of a block, `[stepTo] x z` sneaks to the middle of the block next to it, and `[neo]`
+jumps around the side of a pillar onto the block behind it. The jump is worked out before it's made (`Parkour.java`): the
+blocks around are copied, and keys a player could press (where to stand, the facing, walk or sprint, when to jump, turn and
+let go) are tried with the vanilla player's movement until one lands well. It's then played one tick at a time, each with
+the position and the motion in one `/data merge`, so a late or doubled packet on a slow connection doesn't add up. When
+nothing lands, the mannequin stays where it is and says so. The limits are a player's: a gap of 4 blocks on the level, 3
+with one up, and a neo around a pillar 1 or 2 thick.
+
+`[sneakOn]` holds sneak through every later chain until `[sneakOff]`, so the mannequin stops at edges instead of walking
+off, and says it did. `[pillar]` also works standing on farmland, a path or soul sand; from anything lower, like a slab, a
+jump can't clear the new block, and it says to mine the low one first. `[upStairs]` goes by real heights, so slabs, paths
+and snow layers count as steps.
+
+In water, `[jump] n` holds the key n seconds, so the mannequin rises and floats. Pushing into the edge at the same time
+(`[forwardWalk] 2 + [jump] 3`) climbs out, as it does for a player.
+
+A held tool that breaks stops the chain, as a player would stop.
+
 Turning normally goes by an amount (`[turnLeft] 90`). `[face north]` (or `[face] <yaw>`) and
 `[pitch] <degrees>` turn to a known facing instead, at the same capped speed: after `[attack]`'s aim
 has turned the mannequin toward a mob, `[face west], [pitch] 30` brings it back to the gap it opened.
@@ -212,7 +247,9 @@ The agent gets what a player at the mannequin's eyes could perceive, and nothing
 - **Look.** The picture, plus text: the nearest 40 visible blocks with offsets and blockstates,
   then per block type a count, the nearest one, and the region it spans, out to 100 blocks; then
   mobs a line from the eyes can reach, marked "in darkness" where they'd be hard to make out; dropped
-  items in view within 32 blocks; and, standing in flowing water or lava, which way the current pushes.
+  items in view within 32 blocks; and, standing in flowing water or lava, which way the current pushes. A drop
+  of more than 3 blocks within 6 ahead gets its own line, `drops ahead: f2-f5 r0 (23 down)`, going only by what
+  the picture shows.
   Offsets are from the block the feet are in: `f` forward, `r` right, `u` up, so `f3 r-2` is "walk 3,
   strafe left 2", `u0` is the level you'd walk into and `u-1` the ground. `[aimAt]` uses the same
   numbers, measured from the last look, so several aims in one chain each hit what that look listed.
@@ -246,6 +283,11 @@ The agent gets what a player at the mannequin's eyes could perceive, and nothing
   bed used outside the Overworld, or an anchor outside the Nether, explodes as it would for a
   player: same size, fire, decayed drops, and "Claude was killed by [Intentional Game Design]".
   Helper subagents spawn beside the lead's mannequin and end when killed.
+  When you're in creative and that place is too far from you for the server to run it, it appears within 20 blocks of
+  you instead.
+- **The same body next time.** Which mannequin belongs to which world, and where it last stood, is kept in `~/.mc2p`
+  (`bound.json`, `seen.json`), so a new session gets it back once you're near it. A Realm is known by its id, since its
+  address changes. In a world with no entry, it takes the nearest mannequin this PC has played before.
 - **Players.** The MCP server's instructions encourage the agent to hit back at a player other than you who hits
   it, and to fight until they die once they've hit it twice. You hitting it isn't an attack to
   answer. Nothing blocks it from attacking any player, you included, if it decides to; its commands
@@ -311,7 +353,9 @@ The agent gets what a player at the mannequin's eyes could perceive, and nothing
   view distance, and the server only sends you sounds within their range of *you* (16 blocks at
   normal volume), so the mannequin hears only what you could. Past the simulation distance the agent
   can still look, but nothing it does would work there (it wouldn't move, fall or pick anything up),
-  so it's told so, and `mc2p_status` shows `simulated` and the server's `simulationDistance`.
+  so it's told so, and `mc2p_status` shows `simulated` and the server's `simulationDistance`. If you've left it behind,
+  type `/mc2p tp`. It needs `/forceload` and `/tp`: the body's chunk is loaded for a few seconds, the body is moved to a
+  free spot beside you (or to the ground below you, if you're flying), and the chunk is let go again.
 - **Graphics API.** Minecraft 26.4 tries Vulkan before OpenGL. The mannequin's captures work on both;
   Vulkan was tested on an AMD card with Mesa's RADV driver, not yet on NVIDIA or Intel. If its
   pictures look wrong on Vulkan, set Video Settings > Graphics API to "Prefer OpenGL" and tell us.

@@ -232,7 +232,7 @@ def case_depth_check():
 
 
 def case_floor_covered():
-    """10: [breakFloor] breaks the floor cells with nothing on top and names the one with a block on it (the user's rule,
+    """10: [breakFloor] breaks the floor cells with nothing on top and names the one with a block on it (the rule since
     2026-12-15)."""
     stage()
     d('data modify storage mc2p:inv/{m} items set value [{Slot:0b,id:"minecraft:iron_pickaxe",count:1}]', 0.3)

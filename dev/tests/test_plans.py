@@ -44,7 +44,7 @@ for f, top in ((1, 121), (2, 122), (3, 123)):
 d('fill -106 121 -46 -106 125 -46 stone', 0.3)
 log = act('[upStairs]')
 s = st()
-check("upStairs", "climbed 3 steps" in log and abs(s['y'] - 124) < 0.1 and abs(s['z'] - (-44.5)) < 0.35, log + " | at %.2f %.2f %.2f" % (s['x'], s['y'], s['z']))
+check("upStairs", "climbed 3 blocks" in log and abs(s['y'] - 124) < 0.1 and abs(s['z'] - (-44.5)) < 0.35, log + " | at %.2f %.2f %.2f" % (s['x'], s['y'], s['z']))
 
 # --- [tunnel] 5 into a stone block
 reset(KIT)

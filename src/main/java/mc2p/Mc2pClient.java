@@ -32,11 +32,15 @@ public final class Mc2pClient {
 				mc.getSoundManager().addListener(Hearing.INSTANCE);
 				listening = true;
 			}
+			if (Agent.isDefault()) {
+				Teleport.tick(mc);
+			}
 			if (mc.level == null) {
 				return;
 			}
+			Avatar.tickDelayed();
 			Feedback.expire();
-			Avatar.tryRebind();
+			Remember.tick(mc);
 			Avatar.tickSettings();
 			Body.tick(mc);
 			Advancements.tick(mc);
@@ -92,7 +96,7 @@ public final class Mc2pClient {
 		return new Hooks();
 	}
 
-	/** /mc2p spawn, despawn, watch, act, status: the hub registers them once, for the first agent. */
+	/** /mc2p spawn, despawn, tp, watch, act, status: the hub registers them once, for the first agent. */
 	static void registerCommands(CommandDispatcher<FabricClientCommandSource> dispatcher) {
 		dispatcher.register(
 			literal("mc2p")
@@ -103,6 +107,7 @@ public final class Mc2pClient {
 					Avatar.despawn();
 					return say("despawned");
 				}))
+				.then(literal("tp").executes(c -> say(Teleport.start())))
 				.then(literal("watch").executes(c -> {
 					Eyes.watching = !Eyes.watching;
 					if (Eyes.watching) {
@@ -132,7 +137,7 @@ public final class Mc2pClient {
 		);
 	}
 
-	private static int say(String text) {
+	static int say(String text) {
 		Minecraft mc = Minecraft.getInstance();
 		if (mc.player != null) {
 			mc.player.sendSystemMessage(Component.literal("[MC2P] " + text));

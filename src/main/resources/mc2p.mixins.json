@@ -26,7 +26,11 @@
     "SectionOcclusionGraphAccessor",
     "LevelRendererMixin",
     "LevelExtractorMixin",
-    "GraphStorageMixin"
+    "GraphStorageMixin",
+    "RenderSectionMixin",
+    "CompiledSectionMeshAccessor",
+    "RealmsServerMixin",
+    "MannequinAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

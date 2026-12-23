@@ -23,20 +23,23 @@ public final class Feedback {
 		final java.util.Set<String> keys;
 		final CompletableFuture<Component> out;
 		final boolean alwaysReplies;
+		/** Whether an answer with one of the keys is this waiter's (several questions share a key); null takes any. */
+		final java.util.function.Predicate<Component> fits;
 		/** Its place among every agent's waiters (replies come back in the order the commands went out). */
 		final long seq = mc2p.hub.Hub.nextWaiterSeq();
 		long until;
 		boolean ghost;
 
-		Waiter(java.util.Set<String> keys, CompletableFuture<Component> out, long until, boolean alwaysReplies) {
+		Waiter(java.util.Set<String> keys, CompletableFuture<Component> out, long until, boolean alwaysReplies, java.util.function.Predicate<Component> fits) {
+			this.fits = fits;
 			this.keys = keys;
 			this.out = out;
 			this.until = until;
 			this.alwaysReplies = alwaysReplies;
 		}
 
-		java.util.Set<String> keys() {
-			return keys;
+		boolean takes(String key, Component message) {
+			return keys.contains(key) && (fits == null || fits.test(message));
 		}
 
 		CompletableFuture<Component> out() {
@@ -74,7 +77,7 @@ public final class Feedback {
 	/** Like expect, for a command whose reply is one of several keys (a test that passes or fails). */
 	public static synchronized CompletableFuture<Component> expectAny(java.util.Set<String> keys, long timeoutMs) {
 		CompletableFuture<Component> out = new CompletableFuture<>();
-		WAITERS.add(new Waiter(keys, out, System.currentTimeMillis() + timeoutMs, false));
+		WAITERS.add(new Waiter(keys, out, System.currentTimeMillis() + timeoutMs, false, null));
 		return out;
 	}
 
@@ -86,8 +89,42 @@ public final class Feedback {
 	 */
 	public static synchronized CompletableFuture<Component> expectAlways(java.util.Set<String> keys, long timeoutMs) {
 		CompletableFuture<Component> out = new CompletableFuture<>();
-		WAITERS.add(new Waiter(keys, out, System.currentTimeMillis() + timeoutMs, true));
+		WAITERS.add(new Waiter(keys, out, System.currentTimeMillis() + timeoutMs, true, null));
 		return out;
+	}
+
+	/**
+	 * The answer to `data get storage`: of the whole storage (slot -1) or of one stored item (items[{Slot:Nb}], which may
+	 * also be "nothing found"). They all come back with one key, so each waiter takes only its own: by order alone, one lost
+	 * or late answer handed a single item to a read of the whole inventory, which then showed as empty (2026-12-23).
+	 */
+	static synchronized CompletableFuture<Component> expectStorage(String storage, int slot, long timeoutMs) {
+		CompletableFuture<Component> out = new CompletableFuture<>();
+		String path = "items[{Slot:" + slot + "b}]";
+		java.util.Set<String> keys = slot < 0 ? java.util.Set.of("commands.data.storage.query")
+			: java.util.Set.of("commands.data.storage.query", "arguments.nbtpath.nothing_found");
+		WAITERS.add(new Waiter(keys, out, System.currentTimeMillis() + timeoutMs, false, message -> {
+			if (!(Hands.find(message).getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents c) || c.getArgs().length == 0) {
+				return false;
+			}
+			if (c.getKey().equals("arguments.nbtpath.nothing_found")) {
+				return path.startsWith(text(c.getArgs()[0]));
+			}
+			if (c.getArgs().length < 2 || !text(c.getArgs()[0]).equals(storage)) {
+				return false;
+			}
+			try {
+				var tag = net.minecraft.nbt.TagParser.parseCompoundFully(text(c.getArgs()[1]));
+				return slot < 0 ? !tag.contains("Slot") : tag.getByteOr("Slot", (byte) -1) == slot;
+			} catch (Exception e) {
+				return false;
+			}
+		}));
+		return out;
+	}
+
+	private static String text(Object arg) {
+		return arg instanceof Component c ? c.getString() : String.valueOf(arg);
 	}
 
 	private static List<Component> collected;
@@ -113,14 +150,14 @@ public final class Feedback {
 	 * The hub-wide place in line of whatever here would take a reply with this key (offer's choice), or Long.MAX_VALUE.
 	 * The hub gives a reply to the agent whose taker is oldest, as offer does among one agent's waiters.
 	 */
-	static synchronized long firstWaiting(String key) {
+	static synchronized long firstWaiting(String key, Component message) {
 		expire();
 		if (collecting != null && !collecting.isDone() && (key.equals(collectEnd) || key.startsWith("commands.")
 			|| key.startsWith("argument.") || key.startsWith("command.") || key.startsWith("parsing."))) {
 			return collectSeq;
 		}
 		for (Waiter w : WAITERS) {
-			if (w.keys().contains(key)) {
+			if (w.takes(key, message)) {
 				return w.seq;
 			}
 		}
@@ -143,7 +180,7 @@ public final class Feedback {
 		}
 		for (Iterator<Waiter> it = WAITERS.iterator(); it.hasNext(); ) {
 			Waiter w = it.next();
-			if (w.keys().contains(key)) {
+			if (w.takes(key, message)) {
 				it.remove();
 				if (!w.ghost) {
 					w.out().complete(message);

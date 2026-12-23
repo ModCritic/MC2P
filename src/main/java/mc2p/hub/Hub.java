@@ -90,6 +90,23 @@ public final class Hub {
 		widgets.add(button);
 	}
 
+	/** The Realm behind a connection (RealmsServerMixin). Weak: a connection's ServerData goes when it's left. */
+	private static final java.util.Map<net.minecraft.client.multiplayer.ServerData, Long> REALMS =
+		java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+	public static void onRealm(net.minecraft.client.multiplayer.ServerData data, long id) {
+		REALMS.put(data, id);
+	}
+
+	/** What a multiplayer world is remembered by: a Realm's id, since its address changes, or the server's address. */
+	public static String serverKey(net.minecraft.client.multiplayer.ServerData data) {
+		if (!data.isRealm()) {
+			return "mp:" + data.ip;
+		}
+		Long id = REALMS.get(data);
+		return "realm:" + (id != null && id > 0 ? id : data.name);
+	}
+
 	public static Path base() {
 		return Path.of(System.getProperty("user.home"), ".mc2p");
 	}
@@ -465,14 +482,14 @@ public final class Hub {
 			// A test command and an agent's own share the queue, and an error can't be told apart by its prefix. A waiter of
 			// the agent's gets it first: a test reply is only for show, while a lost one left the waiters hanging until
 			// ghosts of them ate every later reply (visible in /dev/waiters, 2026-12-02).
-			AgentHooks taker = oldestWaiter(key);
+			AgentHooks taker = oldestWaiter(key, message);
 			if (taker != null && taker.offerFeedback(key, message)) {
 				return false;
 			}
 			each(a -> a.dontReport(text));
 			return true;
 		}
-		AgentHooks taker = oldestWaiter(key);
+		AgentHooks taker = oldestWaiter(key, message);
 		if (match != null) {
 			if (taker != null) {
 				taker.offerFeedback(key, message); // what an agent asked for, if one waits on it; hidden either way
@@ -496,11 +513,11 @@ public final class Hub {
 	 * error has no prefix, so with two agents reading their effects every 10 ticks, the queue alone hands one's replies
 	 * to the other (seen 2026-12-09).
 	 */
-	private static @Nullable AgentHooks oldestWaiter(String key) {
+	private static @Nullable AgentHooks oldestWaiter(String key, Component message) {
 		AgentHooks best = null;
 		long bestSeq = Long.MAX_VALUE;
 		for (AgentHooks a : AGENTS) {
-			long seq = a.replySeq(key);
+			long seq = a.replySeq(key, message);
 			if (seq < bestSeq) {
 				bestSeq = seq;
 				best = a;

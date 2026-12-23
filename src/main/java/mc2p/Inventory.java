@@ -33,6 +33,7 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The mannequin's inventory. The items themselves live in the world, in the vanilla command storage
@@ -54,6 +55,8 @@ public final class Inventory {
 	/** Item entities that first showed up within 5.5 blocks of the local player: thrown by them, or from a block they broke. */
 	private static final java.util.Set<Integer> FROM_USER = new java.util.HashSet<>();
 	private static final Map<Integer, Pickup> PENDING = new HashMap<>();
+	/** Pickups whose item is gone and whose slot is being read back. Until then the client's copy doesn't show them. */
+	private static final Set<Pickup> CONFIRMING = new HashSet<>();
 	/** Item entity id to the entity id that collected it, from the take-item packet. */
 	private static final Map<Integer, Integer> TAKEN = new HashMap<>();
 	private static final Map<Integer, Long> FIRST_SEEN = new HashMap<>();
@@ -98,6 +101,7 @@ public final class Inventory {
 		selected = 0;
 		deathHandled = false;
 		PENDING.clear();
+		CONFIRMING.clear();
 		if (fresh) {
 			Hunger.reset();
 			Xp.level = Xp.points = 0; // a new mannequin starts with no experience, as a respawned player does
@@ -111,10 +115,20 @@ public final class Inventory {
 
 	/** Re-reads the stored items through command feedback; keeps the mirror if feedback is off. */
 	public static void resync() {
+		resync(true);
+	}
+
+	private static void resync(boolean again) {
 		if (Avatar.uuid() == null) {
 			return;
 		}
-		Feedback.expect("commands.data.storage.query", 3000).thenAccept(reply -> Minecraft.getInstance().execute(() -> {
+		Feedback.expectStorage(storage(), -1, 3000).whenComplete((reply, err) -> Minecraft.getInstance().execute(() -> {
+			if (reply == null) {
+				if (again) {
+					resync(false); // the answer got lost: once more
+				}
+				return;
+			}
 			try {
 				Object[] args = ((TranslatableContents) firstTranslatable(reply).getContents()).getArgs();
 				CompoundTag root = TagParser.parseCompoundFully(((Component) args[1]).getString());
@@ -391,6 +405,45 @@ public final class Inventory {
 		return -1;
 	}
 
+	/** A pickup still on its way into this slot: the client's copy doesn't show it yet. */
+	private static @Nullable Pickup onItsWay(int slot) {
+		for (Pickup p : PENDING.values()) {
+			if (p.slot() == slot) {
+				return p;
+			}
+		}
+		for (Pickup p : CONFIRMING) {
+			if (p.slot() == slot) {
+				return p;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * The slot a picked-up stack goes to, or -1 for "not now". One pickup per slot at a time: two of the same item lying
+	 * together were once sent to the same slot, and the second was destroyed (seen 2026-12-18). A stack that will fit
+	 * on top of one still arriving waits for it, so it doesn't start a second stack.
+	 */
+	private static int pickupSlot(ItemStack stack) {
+		for (int i = 0; i < 36; i++) {
+			Pickup p = onItsWay(i);
+			if (p != null && ItemStack.isSameItemSameComponents(p.result(), stack) && p.result().getCount() + stack.getCount() <= stack.getMaxStackSize()) {
+				return -1;
+			}
+		}
+		int slot = planInsert(stack);
+		if (slot >= 0 && onItsWay(slot) == null) {
+			return slot;
+		}
+		for (int i = 0; i < 36; i++) {
+			if (SLOTS[i].isEmpty() && onItsWay(i) == null) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
 	/** Where a stack would go: a matching stack with room for all of it, else the first empty slot (hotbar first). */
 	static int planInsert(ItemStack stack) {
 		for (int i = 0; i < 36; i++) {
@@ -449,6 +502,9 @@ public final class Inventory {
 			SLOTS[slot] = ItemStack.EMPTY;
 			Avatar.send("execute at " + m() + " run playsound minecraft:entity.item.break player @a ~ ~ ~");
 			Events.add("the " + name(s) + " broke", null);
+			if (slot == selected && brokenInto.isEmpty()) {
+				Actions.stopSoon("your " + name(s) + " broke"); // a player stops there too
+			}
 			if (!brokenInto.isEmpty() && slot == selected) {
 				useUpHeld(brokenInto); // the slot is empty now, so the new item goes into it
 				return;
@@ -693,9 +749,11 @@ public final class Inventory {
 			return; // you (or a mob) got there first; our commands found nothing to copy
 		}
 		String id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(p.result().getItem()).toString();
-		CompletableFuture<Component> reply = Feedback.expectAny(java.util.Set.of("commands.data.storage.query", "arguments.nbtpath.nothing_found"), 3000);
+		CompletableFuture<Component> reply = Feedback.expectStorage(storage(), p.slot(), 3000);
+		CONFIRMING.add(p);
 		Avatar.send("data get storage " + at(p.slot()));
 		reply.whenComplete((c, err) -> Minecraft.getInstance().execute(() -> {
+			CONFIRMING.remove(p);
 			CompoundTag got = null;
 			if (c != null && Hands.find(c).getContents() instanceof TranslatableContents tc && tc.getKey().equals("commands.data.storage.query")) {
 				try {
@@ -750,30 +808,32 @@ public final class Inventory {
 			if (now - seen < delayMs) {
 				continue;
 			}
-			int slot = planInsert(stack);
+			int slot = pickupSlot(stack);
 			if (slot < 0) {
 				continue;
 			}
 			String item = it.getUUID().toString();
 			String id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
-			// The slot as the server must hold it for the pickup to count. Anything else (a stale client copy) leaves the
-			// item on the ground instead of destroying it, and onUnload's read-back corrects the client.
-			String holds = "execute if data storage " + storage() + " items[{Slot:" + slot + "b,id:\"" + id + "\"}]";
+			// The slot has to hold what the client thinks it does. If so the item gets a tag, and only a tagged item is copied
+			// and then removed: with a stale client copy it stays on the ground instead of being destroyed. Each command names
+			// the item, so if someone else took it first they all do nothing.
+			String as = "execute as " + item + " ", got = as + "if entity @s[tag=mc2p_got] run ";
 			ItemStack result;
-			// Each command checks the item still exists, so if someone else took it first they all do nothing.
 			if (SLOTS[slot].isEmpty()) {
-				Avatar.send("execute if entity " + item + " unless data storage " + storage() + " items[{Slot:" + slot + "b}] run data modify storage "
-					+ storage() + " items append from entity " + item + " " + field);
+				Avatar.send(as + "unless data storage " + storage() + " items[{Slot:" + slot + "b}] run tag @s add mc2p_got");
+				Avatar.send(got + "data modify storage " + storage() + " items append from entity @s " + field);
 				// Only the entry just appended has no Slot yet: never renumber an item that was already stored.
 				Avatar.send("execute if entity " + item + " if data storage " + storage() + " items[-1] unless data storage " + storage()
 					+ " items[-1].Slot run data modify storage " + storage() + " items[-1].Slot set value " + slot + "b");
 				result = stack.copy();
 			} else {
-				int n = SLOTS[slot].getCount() + stack.getCount();
-				Avatar.send(holds + " if entity " + item + " run data modify storage " + at(slot) + ".count set value " + n);
+				int have = SLOTS[slot].getCount(), n = have + stack.getCount();
+				Avatar.send(as + "if data storage " + storage() + " items[{Slot:" + slot + "b,id:\"" + id + "\"" + (have > 1 ? ",count:" + have : "")
+					+ "}] run tag @s add mc2p_got");
+				Avatar.send(got + "data modify storage " + at(slot) + ".count set value " + n);
 				result = SLOTS[slot].copyWithCount(n);
 			}
-			Avatar.send(holds + " run kill " + item);
+			Avatar.send(got + "kill @s");
 			PENDING.put(it.getId(), new Pickup(it.getUUID(), slot, result, stack.getCount(), now, FROM_USER.contains(it.getId())));
 		}
 	}

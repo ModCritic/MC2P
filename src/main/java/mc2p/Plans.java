@@ -87,7 +87,7 @@ final class Plans {
 		private final Deque<Object> todo = new ArrayDeque<>();
 		private @Nullable String stop, lastNote;
 		private boolean finishedWell;
-		private int done, skipped, steps, moves;
+		private int done, skipped, steps;
 		/** [breakFloor]: cells left alone because a block sits on them, as "f1 r0 (stone)". */
 		private final List<String> inTheWay = new ArrayList<>();
 		private boolean steppedDown;
@@ -176,8 +176,11 @@ final class Plans {
 				case "breakwall" -> String.format(Locale.ROOT, "broke %d blocks of the %dx%d wall at f%d r%d (%d cells were already empty)", done, w, h, f0, r0, skipped);
 				case "tunnel" -> String.format(Locale.ROOT, "tunneled %d of %d blocks (broke %d)", steps, n, done);
 				case "bridge", "speedbridge" -> lastNote != null ? lastNote : "bridged nothing";
-				default -> String.format(Locale.ROOT, "climbed %d steps, walked %d flat",
-					Math.max(0, (int) Math.round(Motor.serverPos(m).y - origin.getY())), moves);
+				default -> {
+					Vec3 p = Motor.serverPos(m);
+					yield String.format(Locale.ROOT, "climbed %d blocks over %d forward", Math.max(0, Math.round(p.y - origin.getY())),
+						Math.max(0, Math.round((p.x - origin.getX() - 0.5) * fx + (p.z - origin.getZ() - 0.5) * fz)));
+				}
 			};
 			return what + (stop != null && !what.contains("stopped") ? "; stopped: " + stop : finishedWell || stop != null ? "" : "; stopped");
 		}
@@ -606,7 +609,7 @@ final class Plans {
 		 * high (where a player stops), a drop, no headroom, or n blocks.
 		 */
 		private void planUpStairs() {
-			todo.add(upStairsLeg(2));
+			todo.add(upStairsLeg(TRIES));
 		}
 
 		/**
@@ -614,52 +617,99 @@ final class Plans {
 		 * with a flat block; seen 2026-12-09), so after the walk it checks the height reached and goes again from there, up to
 		 * {@code tries} more times. The steps it reports are the height gained, not the plan.
 		 */
+		private static final double STEP_UP = 0.6, JUMP_UP = 1.25; // a player's step height, and the top of a jump
+		private static final int TRIES = 4; // goes at the stairs; a delay that just got shorter lets go of the keys too early
+
+		/** The height a body stands at in a column, from a jump above y down to about a block below; NaN for nothing there. */
+		private static double standAt(ClientLevel level, int x, int z, double y) {
+			for (int cy = Mth.floor(y + JUMP_UP); cy >= Mth.floor(y) - 2; cy--) {
+				BlockPos c = new BlockPos(x, cy, z);
+				var shape = level.getBlockState(c).getCollisionShape(level, c);
+				if (!shape.isEmpty()) {
+					return cy + shape.max(Direction.Axis.Y);
+				}
+			}
+			return Double.NaN;
+		}
+
+		/** Room for a standing body in the middle of a column, from one height up to standing at another. */
+		private static boolean room(ClientLevel level, int x, int z, double from, double to) {
+			return level.noCollision(new net.minecraft.world.phys.AABB(x + 0.2, from + 1e-3, z + 0.2, x + 0.8, to + 1.8 - 1e-3, z + 0.8));
+		}
+
+		/** After the walk: on from here if it fell short of the top, else the reason it stops (null: done). */
+		private Check upStairsTop(double end, int tries, String reason) {
+			return (m, level) -> {
+				if (Motor.serverPos(m).y < end - 0.5 && tries > 0) {
+					front(upStairsLeg(tries - 1));
+					return null;
+				}
+				return reason;
+			};
+		}
+
 		private Check upStairsLeg(int tries) {
 			return (m, level) -> {
 				Vec3 p = Motor.serverPos(m);
-				BlockPos at = BlockPos.containing(p.x, p.y + 1e-4, p.z);
-				int k = 0, ups = 0;
+				int x = Mth.floor(p.x), z = Mth.floor(p.z);
+				double y = p.y;
+				int k = 0, ups = 0, lastStep = 0;
+				boolean drop = false;
 				String why = null;
 				while (k < n) {
-					BlockPos ahead = at.offset(fx, 0, fz);
-					boolean step = solid(level, ahead);
-					if (step && solid(level, ahead.above())) {
+					// By the height a body stands at in the next column, so snow layers, slabs and paths count for what they
+					// are: every snow layer used to read as open air, and a snowy slope as a drop (2026-12-18).
+					BlockPos ahead = BlockPos.containing(x + fx + 0.5, y + 1e-4, z + fz + 0.5);
+					double top = standAt(level, x + fx, z + fz, y);
+					double rise = top - y;
+					if (rise > JUMP_UP) {
 						if (k == 0) {
 							why = "the block ahead at " + at(m, ahead) + " is 2 high: face the low end of the stairs";
-						} else if (ups == 0 && tries == 2) {
+						} else if (ups == 0 && tries == TRIES) {
 							why = "no steps up ahead, only a 2-high block at " + at(m, ahead) + ": face the low end of the stairs";
 						}
 						break; // a wall 2 high: the stairs are done
 					}
-					if (step && (!open(level, ahead.above()) || !open(level, ahead.above(2)) || !open(level, at.above(2)))) {
-						why = "no room to step up at " + at(m, ahead.above());
+					if (Double.isNaN(top) || rise < -0.99) {
+						why = "the floor drops away after the last block you could walk on";
+						drop = true;
 						break;
 					}
-					if (!step && !solid(level, ahead.below())) {
-						why = "the floor ahead drops away at " + at(m, ahead);
+					boolean step = rise > STEP_UP; // more than legs lift by themselves: it takes a jump
+					if (!room(level, x + fx, z + fz, top, top) || step && !room(level, x, z, y, top)) {
+						why = "no room to step up at " + at(m, BlockPos.containing(x + fx + 0.5, top + 1e-4, z + fz + 0.5));
 						break;
 					}
-					String fluid = fluidNear(level, step ? ahead.above() : ahead);
+					String fluid = fluidNear(level, BlockPos.containing(x + fx + 0.5, top + 1e-4, z + fz + 0.5));
 					if (fluid != null) {
 						why = fluid + " ahead";
 						break;
 					}
-					at = step ? ahead.above() : ahead;
+					x += fx;
+					z += fz;
+					y = top;
 					ups += step ? 1 : 0;
 					k++;
+					lastStep = step ? k : lastStep;
 				}
-				moves += k - ups;
 				if (k > 0) {
 					// Climb first, then stop with the reason. Returning it here ends the plan before the walk runs, and
 					// the result still says "climbed 3 steps" for stairs that end at a drop (seen 2026-12-09).
 					String reason = why;
-					BlockPos end = at;
-					front(move(Actions.Dir.FORWARD, ups > 0 ? Actions.Gait.JUMP_WALK : Actions.Gait.WALK, k), (Check) (m2, l2) -> {
-						if (Motor.serverPos(m2).y < end.getY() - 0.5 && tries > 0) {
-							front(upStairsLeg(tries - 1)); // short of the top: on from here
+					// To the middle of the last block, and with jump let go once the steps are done: k whole blocks from wherever
+					// it stood, jumping all the way, went off the far end (2026-12-23).
+					int first = ups > 0 ? lastStep : k;
+					double shy = drop ? 0.2 : 0;
+					double startX = Mth.floor(p.x) + 0.5, startZ = Mth.floor(p.z) + 0.5, last = k, end = y;
+					double off = (startX - p.x) * fx + (startZ - p.z) * fz; // to the middle of the block it stands in
+					front(move(Actions.Dir.FORWARD, ups > 0 ? Actions.Gait.JUMP_WALK : Actions.Gait.WALK, first + off - (first == k ? shy : 0)), (Check) (m2, l2) -> {
+						Vec3 q = Motor.serverPos(m2);
+						double left = last - shy - (q.x - startX) * fx - (q.z - startZ) * fz;
+						if (left > 0.4 && first < last) {
+							front(move(Actions.Dir.FORWARD, Actions.Gait.WALK, left), upStairsTop(end, tries, reason));
 							return null;
 						}
-						return reason;
+						return upStairsTop(end, tries, reason).run(m2, l2);
 					});
 					return null;
 				}

@@ -68,6 +68,15 @@ final class Spawn {
 		save(o);
 	}
 
+	/** The same world under a new key: its bed or anchor comes along. */
+	static void adopt(String oldKey, String newKey) {
+		JsonObject o = all();
+		if (o.has(oldKey) && !o.has(newKey)) {
+			o.add(newKey, o.get(oldKey));
+			save(o);
+		}
+	}
+
 	static boolean isSet(BlockPos pos) {
 		JsonObject s = all().getAsJsonObject(Avatar.worldKey());
 		return s != null && s.get("x").getAsInt() == pos.getX() && s.get("y").getAsInt() == pos.getY() && s.get("z").getAsInt() == pos.getZ();
@@ -81,9 +90,94 @@ final class Spawn {
 
 	/**
 	 * Where a new lead mannequin goes: the commands that put it there once it's summoned at the local player's feet, and a note
-	 * for Claude (null when nothing to say). The commands run after the summon.
+	 * for Claude (null when nothing to say). The commands run after the summon. at: roughly where that is.
 	 */
-	record Place(String[] after, String where, @Nullable String note) {}
+	record Place(String[] after, String where, @Nullable String note, Vec3 at, String dim) {}
+
+	/**
+	 * Whether the server would leave a body there standing still: another dimension than the local player's, or a chunk past
+	 * the simulation distance around them (the rule Body.simulated goes by).
+	 */
+	private static boolean tooFar(String dim, Vec3 at) {
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.player == null || mc.level == null) {
+			return false;
+		}
+		int sim = Body.simulationDistance(mc);
+		return !mc.level.dimension().identifier().toString().equals(dim)
+			|| sim > 0 && net.minecraft.world.level.ChunkPos.containing(BlockPos.containing(at)).getChessboardDistance(mc.player.chunkPosition()) > sim;
+	}
+
+	/** How far from the local player a creative spawn may land when the spawn point is out of reach. */
+	private static final int NEAR = 20;
+
+	/**
+	 * In creative with the spawn point out of simulation distance (2026-12-22): a free spot within 20 blocks of the
+	 * local player instead, one they can see if there is one, else any, else their own feet.
+	 */
+	private static Place nearUser(String uuid, String missed) {
+		Vec3 at = spotNear(NEAR);
+		return near(uuid, at != null ? at : Minecraft.getInstance().player.position(), missed);
+	}
+
+	private static boolean standable(ClientLevel level, BlockPos p) {
+		BlockState floor = level.getBlockState(p.below());
+		return floor.isFaceSturdy(level, p.below(), Direction.UP) && level.getFluidState(p).isEmpty() && !floor.is(Blocks.MAGMA_BLOCK)
+			&& !floor.is(net.minecraft.tags.BlockTags.CAMPFIRES) && !level.getBlockState(p).is(net.minecraft.tags.BlockTags.FIRE);
+	}
+
+	/** The first place to stand, or water, straight down from the user (who may be flying); null over lava or nothing. */
+	static @Nullable Vec3 spotBelow() {
+		Minecraft mc = Minecraft.getInstance();
+		ClientLevel level = mc.level;
+		for (BlockPos p = mc.player.blockPosition(); p.getY() > level.getMinY(); p = p.below()) {
+			if (level.getFluidState(p).is(net.minecraft.tags.FluidTags.LAVA)) {
+				return null;
+			}
+			Vec3 at = Vec3.atBottomCenterOf(p);
+			if (level.noCollision(EntityTypes.MANNEQUIN.getDimensions().makeBoundingBox(at))
+				&& (standable(level, p) || level.getFluidState(p).is(net.minecraft.tags.FluidTags.WATER))) {
+				return at;
+			}
+		}
+		return null;
+	}
+
+	/** A free place to stand within this many blocks of the user, where they can see it when there is one; null for none. */
+	static @Nullable Vec3 spotNear(double within) {
+		Minecraft mc = Minecraft.getInstance();
+		ClientLevel level = mc.level;
+		Vec3 you = mc.player.position(), eyes = mc.player.getEyePosition();
+		var dims = EntityTypes.MANNEQUIN.getDimensions();
+		Vec3 best = null;
+		java.util.Random rnd = new java.util.Random();
+		for (int i = 0; i < 400 && !(best != null && i > 200); i++) {
+			double a = rnd.nextDouble() * Math.PI * 2, r = 2 + rnd.nextDouble() * (within - 3);
+			int x = (int) Math.floor(you.x + Math.cos(a) * r), z = (int) Math.floor(you.z + Math.sin(a) * r);
+			int down = (int) Math.sqrt(within * within - r * r) - 1;
+			for (int dy = 0; dy <= 2 * down; dy++) { // the player's own height first, then outward
+				BlockPos p = new BlockPos(x, (int) Math.floor(you.y) + (dy % 2 == 0 ? -dy / 2 : dy / 2 + 1), z);
+				Vec3 at = Vec3.atBottomCenterOf(p);
+				if (!level.noCollision(dims.makeBoundingBox(at)) || !standable(level, p)) {
+					continue;
+				}
+				boolean inSight = level.clip(new net.minecraft.world.level.ClipContext(eyes, at.add(0, 1.6, 0), net.minecraft.world.level.ClipContext.Block.COLLIDER,
+					net.minecraft.world.level.ClipContext.Fluid.NONE, mc.player)).getType() == net.minecraft.world.phys.HitResult.Type.MISS;
+				if (inSight) {
+					return at;
+				}
+				best = best == null ? at : best;
+			}
+		}
+		return best;
+	}
+
+	private static Place near(String uuid, Vec3 at, String missed) {
+		String dim = Minecraft.getInstance().level.dimension().identifier().toString();
+		return new Place(new String[] {String.format(Locale.ROOT, "execute in %s run tp %s %.3f %.3f %.3f", dim, uuid, at.x, at.y, at.z)},
+			String.format(Locale.ROOT, "%.0f blocks from your user", at.distanceTo(Minecraft.getInstance().player.position())),
+			missed + " is out of the server's simulation distance of your user, who is in creative", at, dim);
+	}
 
 	static Place place(String uuid) {
 		ClientLevel level = Minecraft.getInstance().level;
@@ -92,8 +186,14 @@ final class Spawn {
 		if (s != null && level != null) {
 			BlockPos pos = new BlockPos(s.get("x").getAsInt(), s.get("y").getAsInt(), s.get("z").getAsInt());
 			String dim = s.get("dim").getAsString();
-			boolean here = level.dimension().identifier().toString().equals(dim);
-			// The client only knows blocks in the local player's dimension; elsewhere it trusts the saved point.
+			// The client only knows the blocks loaded around the local player; elsewhere it trusts the saved point. A bed too
+			// far away to be loaded reads as air, and used to be forgotten as missing (2026-12-22).
+			boolean here = level.dimension().identifier().toString().equals(dim)
+				&& level.getChunkSource().getChunk(pos.getX() >> 4, pos.getZ() >> 4, net.minecraft.world.level.chunk.status.ChunkStatus.FULL, false) != null;
+			String kind = s.get("kind").getAsString().equals("bed") ? "bed" : "respawn anchor";
+			if (Actions.creative() && tooFar(dim, Vec3.atCenterOf(pos))) {
+				return nearUser(uuid, "your " + kind);
+			}
 			BlockState b = here ? level.getBlockState(pos) : null;
 			Vec3 up = null;
 			if (s.get("kind").getAsString().equals("bed")) {
@@ -112,13 +212,19 @@ final class Spawn {
 			}
 			if (up != null) {
 				return new Place(new String[] {String.format(Locale.ROOT, "execute in %s run tp %s %.3f %.3f %.3f", dim, uuid, up.x, up.y, up.z)},
-					"at your " + (s.get("kind").getAsString().equals("bed") ? "bed" : "respawn anchor"), null);
+					"at your " + kind, null, up, dim);
 			}
 			missing = "your " + s.get("kind").getAsString() + " was missing, out of charges or blocked, so you're back at the world spawn"
 				+ " (\"You have no home bed or charged respawn anchor, or it was obstructed\")";
 			forget();
 		}
-		return new Place(worldSpawn(uuid), "at the world spawn (within " + radius + " blocks of it)", missing);
+		var data = level.getRespawnData();
+		Vec3 at = Vec3.atBottomCenterOf(data.pos());
+		if (Actions.creative() && tooFar(data.dimension().identifier().toString(), at)) {
+			Place p = nearUser(uuid, "the world spawn");
+			return missing == null ? p : new Place(p.after(), p.where(), missing + "; " + p.note(), p.at(), p.dim());
+		}
+		return new Place(worldSpawn(uuid), "at the world spawn (within " + radius + " blocks of it)", missing, at, data.dimension().identifier().toString());
 	}
 
 	/** The world spawn, spread within the respawn radius on safe ground, in the spawn's dimension. */

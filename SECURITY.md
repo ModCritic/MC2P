@@ -3,7 +3,7 @@
 ## Reporting a problem
 
 Please report security problems privately, through this repository's **Security** tab ("Report a vulnerability"), not
-in a public issue. Say which version you ran (the jar's name says it, for example `mc2p-0.1.0+26.4.jar`), what you did,
+in a public issue. Say which version you ran (the jar's name says it, for example `mc2p-0.1.1+26.4.jar`), what you did,
 and what happened. Only the latest release gets fixes.
 
 ## What (MC)²P trusts, and what it doesn't

@@ -69,8 +69,12 @@ public final class Eyes {
 
 	private static CompletableFuture<Capture> pending;
 	private static int framesRendered;
-	/** The previous capture frame's sections: queued for compiling, drawn, and drawn but never compiled. */
-	private static int lastQueued;
+	/** Sections in the look's range whose new mesh isn't drawn yet, and how long this capture has waited for such in all. */
+	private static List<mc2p.hub.MeshAge> redrawing = List.of();
+	private static long redrawAskedMs;
+	private static long redrawWaitedMs;
+	private static final int REDRAW_WAIT_MS = 1000;
+	/** The previous capture frame's sections: drawn, and drawn but never compiled. */
 	private static int lastVisible;
 	private static int lastUncompiled;
 	/** The longest graph build of the capture in progress, then for GameLog: frames the last capture took and that. */
@@ -118,7 +122,8 @@ public final class Eyes {
 			return pending;
 		}
 		framesRendered = 0;
-		lastQueued = 0;
+		redrawing = List.of();
+		redrawWaitedMs = 0;
 		lastVisible = -1;
 		lastUncompiled = -1;
 		buildMs = 0;
@@ -159,6 +164,16 @@ public final class Eyes {
 		if (m == null || mc.level == null) {
 			pending.completeExceptionally(new IllegalStateException(Body.outOfRange()));
 			return;
+		}
+		// Meshes the last capture frame found on their way arrive with the player's frames (a frame's end uploads them), and
+		// the graph is built after that: it goes by the meshes' open faces.
+		if (!redrawing.isEmpty()) {
+			long waited = System.currentTimeMillis() - redrawAskedMs;
+			if (redrawWaitedMs + waited < REDRAW_WAIT_MS && redrawing.stream().anyMatch(mc2p.hub.MeshAge::mc2p$waiting)) {
+				return;
+			}
+			redrawWaitedMs += waited;
+			redrawing = List.of();
 		}
 		// A capture frame waits for its section graph, flood-filled from the eyes on a background thread, up to half a
 		// second; then it goes on with the player's graph and doesn't count toward settling.
@@ -230,30 +245,32 @@ public final class Eyes {
 				s.levelRenderState.cameraRenderState.pos,
 				s.optionsRenderState.textureFiltering == TextureFilteringMethod.RGSS
 			);
-			// Done when this frame and the one before queued nothing to compile (a compile takes a frame or so to land)
-			// and nothing drawn is waiting for its first compile, or the flood-fill stopped growing (sections at the edge
-			// of the loaded chunks never compile). Only sections within the look's range count: farther ones (the
-			// player's view may never have needed them) keep compiling in the background for later looks. In open
-			// terrain they kept captures going for 8-9 frames for blocks the look doesn't list (2026-12-16).
+			// Done when this frame queued nothing to compile, nothing it draws has a newer mesh on its way (the player's frame
+			// may have asked for it: MeshAge) and nothing drawn is waiting for its first compile, or the flood-fill stopped
+			// growing (sections at the edge of the loaded chunks never compile). Only sections within the look's range count:
+			// farther ones (the player's view may never have needed them) keep compiling in the background for later looks. In
+			// open terrain they kept captures going for 8-9 frames for blocks the look doesn't list (2026-12-16).
 			int queued = 0;
 			for (var update : s.levelRenderState.sectionUpdateRenderStates) {
 				queued += inLookRange(update.sectionNode(), eyes.pos) ? 1 : 0;
 			}
 			int near = 0;
 			int uncompiled = 0;
+			int waiting = 0;
 			for (var section : mc.levelRenderer.visibleSections()) {
 				if (inLookRange(section.getSectionNode(), eyes.pos)) {
 					near++;
 					uncompiled += section.getSectionMesh() == CompiledSectionMesh.UNCOMPILED ? 1 : 0;
+					waiting += ((mc2p.hub.MeshAge) section).mc2p$waiting() ? 1 : 0;
 				}
 			}
 			framesRendered++;
-			boolean settled = culledRight && queued == 0 && lastQueued == 0
+			boolean settled = culledRight && queued == 0 && waiting == 0
 				&& (uncompiled == 0 || near == lastVisible && uncompiled == lastUncompiled);
-			lastQueued = queued;
 			lastVisible = near;
 			lastUncompiled = uncompiled;
-			boolean last = settled || framesRendered >= MAX_FRAMES;
+			// Where blocks never stop changing, it takes what's there after waiting this long in all.
+			boolean last = settled || framesRendered >= MAX_FRAMES || redrawWaitedMs >= REDRAW_WAIT_MS;
 			if (last) {
 				lastFrames = framesRendered;
 				lastBuildMs = buildMs;
@@ -281,7 +298,17 @@ public final class Eyes {
 				// fenced in this same submit, and the game stops: "Cannot wait on a fence for the current submit" (2026-12-15).
 				mc.levelRenderer.endFrame();
 			}
-			if (!last) { // the next frame's graph, built while this one is read back and the player's frame draws
+			if (!last) {
+				List<mc2p.hub.MeshAge> on = new java.util.ArrayList<>();
+				for (var section : mc.levelRenderer.visibleSections()) {
+					if (((mc2p.hub.MeshAge) section).mc2p$waiting() && inLookRange(section.getSectionNode(), eyes.pos)) {
+						on.add((mc2p.hub.MeshAge) section);
+					}
+				}
+				redrawing = on;
+				redrawAskedMs = System.currentTimeMillis();
+			}
+			if (!last && redrawing.isEmpty()) { // the next frame's graph, built while the player's frame draws
 				building = CaptureCull.buildAsync(mc.levelRenderer, eyes.pos, mc.smartCull);
 				buildAskedMs = System.currentTimeMillis();
 			}

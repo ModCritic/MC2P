@@ -131,6 +131,63 @@ def case_chain():
         creative(False)
 
 
+def case_lag():
+    """[up] and [down] go the whole way with the server's answers 3 and 6 ticks late, and a ceiling still stops them."""
+    stage()
+    creative(True)
+    try:
+        d('fill -109 121 -45 -101 140 -38 air', 0.3)
+        for ticks in (3, 6):
+            b('/dev/lag', {'ticks': ticks, 'jitter': 1})
+            act('[fly]')
+            for word, n, sign in (('up', 5, 1), ('down', 4, -1)):
+                y0 = mpos()[1]
+                log = act('[%s] %d' % (word, n))
+                time.sleep(0.7)
+                went = (mpos()[1] - y0) * sign
+                check('lag %d: [%s] %d goes %d' % (ticks, word, n, n), abs(went - n) < 0.6 and 'blocked' not in log, (round(went, 2), log))
+            act('[land]')
+        d('fill -107 126 -43 -104 126 -40 stone', 0.3)
+        act('[fly]')
+        log = act('[up] 8')
+        time.sleep(0.7)
+        y = mpos()[1]
+        check('lag 6: a ceiling at 126 still stops [up]', 'blocked above' in log and 123.5 < y < 124.3, (y, log))
+        act('[land]')
+    finally:
+        b('/dev/lag', {})
+        d('fill -107 126 -43 -104 126 -40 air', 0.2)
+        creative(False)
+
+
+def case_freeze():
+    """The game stands still for half a second in the middle of [up] and [down] (/tick freeze): they still go the whole way."""
+    import threading
+    stage()
+    creative(True)
+    try:
+        d('fill -109 121 -45 -101 140 -38 air', 0.3)
+        act('[fly]')
+        for word, n, sign in (('up', 6, 1), ('down', 5, -1)):
+            y0 = mpos()[1]
+
+            def freeze():
+                time.sleep(0.35)
+                d('tick freeze', 0.5)
+                d('tick unfreeze', 0)
+            t = threading.Thread(target=freeze)
+            t.start()
+            log = act('[%s] %d' % (word, n))
+            t.join()
+            time.sleep(0.4)
+            went = (mpos()[1] - y0) * sign
+            check('freeze: [%s] %d still goes %d' % (word, n, n), abs(went - n) < 0.6 and 'blocked' not in log, (round(went, 2), log))
+        act('[land]')
+    finally:
+        d('tick unfreeze', 0.1)
+        creative(False)
+
+
 def case_drop_and_ceiling():
     """[stopFlying] from 2 up falls to the floor; a ceiling stops [up]; leaving creative mid-air ends flight."""
     stage()
@@ -300,7 +357,7 @@ def case_creative_hits():
     check('without the heal-back the same hit hurts', out['raw hit, no heal-back'][0] < 20 and out['raw hit, no heal-back'][1] == 1, out['raw hit, no heal-back'])
 
 
-CASES = [case_not_creative, case_flight, case_speed, case_chain, case_drop_and_ceiling, case_glide, case_water_flight, case_creative_invulnerable, case_creative_hits]
+CASES = [case_not_creative, case_flight, case_speed, case_chain, case_lag, case_freeze, case_drop_and_ceiling, case_glide, case_water_flight, case_creative_invulnerable, case_creative_hits]
 
 if __name__ == '__main__':
     want = sys.argv[1:]

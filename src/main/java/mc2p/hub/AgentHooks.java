@@ -59,7 +59,7 @@ public interface AgentHooks {
 	void waterFogDistance(FogData fog, Camera camera);
 
 	/** The hub-wide place in line of what this agent would give a reply with this key to (Feedback), or Long.MAX_VALUE. */
-	long replySeq(String key);
+	long replySeq(String key, Component message);
 
 	/** A reply to one of its own commands, for whatever is waiting on it (Feedback). True if taken. */
 	boolean offerFeedback(String key, Component message);

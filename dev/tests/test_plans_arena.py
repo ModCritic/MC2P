@@ -114,7 +114,7 @@ d('tp {m} 4.5 121 -15.5', 0.8)  # block z -16, the step at f1
 act('[face south]')
 log = act('[upStairs]')
 p = at()
-check('upStairs climbs, then says the drop', 'climbed 3 steps' in log and 'drops away' in log and abs(p[1] - 124) < 0.1, '%s | at %s' % (log, p))
+check('upStairs climbs, then says the drop', 'climbed 3 blocks' in log and 'drops away' in log and abs(p[1] - 124) < 0.1, '%s | at %s' % (log, p))
 
 # The hill's north face (z -30) with the glass wall at z -33: stand at z -30.5 (block -31) facing south, wall at f1.
 d('tp {m} -2.5 121 -30.5', 0.8)
@@ -166,5 +166,5 @@ d('tp {m} 5.5 121 -16.5', 0.8)  # block z -17: f1 flat, then the steps at z -15.
 act('[face south]')
 log = act('[upStairs]')
 p = at()
-check('upStairs with a flat block first ends on top', 'climbed 3 steps' in log and abs(p[1] - 124) < 0.1, '%s | at %s' % (log, p))
+check('upStairs with a flat block first ends on top', 'climbed 3 blocks' in log and abs(p[1] - 124) < 0.1, '%s | at %s' % (log, p))
 print('PASSED %d of %d' % (sum(1 for _, ok in P.results if ok), len(P.results)))

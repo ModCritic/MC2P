@@ -115,6 +115,10 @@ final class Dev {
 				return out;
 			}
 			BlockPos eye = BlockPos.containing(m.getEyePosition());
+			if (body.has("keepOrder")) {
+				mc2p.hub.MeshAge.Dev.keepOrder = body.get("keepOrder").getAsBoolean();
+			}
+			out.addProperty("lateMeshes", mc2p.hub.MeshAge.LATE.get());
 			out.addProperty("viewCenter", va.getCameraSectionPos().toString());
 			out.addProperty("eyeSection", net.minecraft.core.SectionPos.of(eye).toString());
 			Object tracker = null;
@@ -165,6 +169,7 @@ final class Dev {
 						o.addProperty("mesh", mesh == net.minecraft.client.renderer.chunk.CompiledSectionMesh.UNCOMPILED ? "uncompiled"
 							: mesh == net.minecraft.client.renderer.chunk.CompiledSectionMesh.EMPTY ? "empty" : "compiled");
 						o.addProperty("drawn", drawn.contains(rs));
+						o.addProperty("waiting", ((mc2p.hub.MeshAge) rs).mc2p$waiting());
 						try {
 							if (getNode != null) {
 								o.addProperty("inGraph", getNode.invoke(nodeMap, rs) != null);
@@ -354,7 +359,11 @@ final class Dev {
 				case "/dev/command" -> {
 					UUID m = Avatar.uuid();
 					String cmd = body.get("command").getAsString().replace("{m}", m != null ? m.toString() : "@n[type=mannequin]");
-					Avatar.sendAsUser(cmd); // its replies show in chat and the log, like a command you typed
+					if (body.has("own")) {
+						Avatar.send(cmd); // as the mod's own with nobody waiting for the answer: a stray reply, for tests
+					} else {
+						Avatar.sendAsUser(cmd); // its replies show in chat and the log, like a command you typed
+					}
 					out.addProperty("sent", cmd);
 				}
 				case "/dev/items" -> {
@@ -400,6 +409,23 @@ final class Dev {
 						out.addProperty("y", best.getY());
 						out.addProperty("z", best.getZ());
 					}
+				}
+				case "/dev/lag" -> {
+					// ticks, jitter: hold the mod's commands back, as a server far away does (Avatar.tickDelayed). 0 turns it off.
+					Avatar.devLag = body.has("ticks") ? body.get("ticks").getAsInt() : 0;
+					Avatar.devJitter = body.has("jitter") ? body.get("jitter").getAsInt() : 0;
+					out.addProperty("ticks", Avatar.devLag);
+					out.addProperty("jitter", Avatar.devJitter);
+				}
+				case "/dev/world" -> {
+					// key: stand in for the world's key (absent: the real one). forget: let go of the mannequin as a game
+					// restart does, without touching it or the saved files.
+					Avatar.devKey = body.has("key") ? body.get("key").getAsString() : null;
+					if (body.has("forget")) {
+						Avatar.devForget();
+					}
+					out.addProperty("key", Avatar.worldKey());
+					out.addProperty("uuid", String.valueOf(Avatar.uuid()));
 				}
 				case "/dev/bossbars" -> {
 					// The boss bars this client shows, by name (a raid's: "Raid", "Raid - Victory").
@@ -464,6 +490,9 @@ final class Dev {
 					String text = body.get("text").getAsString();
 					if (text.length() > 256) {
 						out.addProperty("error", "longer than the chat box's 256 characters: " + text.length());
+					} else if (text.startsWith("/")) {
+						mc.player.connection.sendCommand(text.substring(1)); // as the chat box sends a typed command; /mc2p ones stay on the client
+						out.addProperty("typed", text);
 					} else {
 						mc.player.connection.sendChat(text);
 						out.addProperty("typed", text);

@@ -297,7 +297,7 @@ public final class Bridge {
 					yield GameLog.read(body.has("since") ? body.get("since").getAsLong() : 0);
 				}
 				case "/events" -> events(body);
-				case "/dev/command", "/dev/items", "/dev/block", "/dev/food", "/dev/mobs", "/dev/player", "/dev/type", "/dev/receive", "/dev/game", "/dev/effects", "/dev/entities", "/dev/blockdata", "/dev/mobsetting", "/dev/focus", "/dev/mobcheck", "/dev/unpause", "/dev/kills", "/dev/record", "/dev/adv", "/dev/where", "/dev/parts", "/dev/waiters", "/dev/findfloor", "/dev/dragonfight", "/dev/raid", "/dev/bossbars", "/dev/sneak", "/dev/attack", "/dev/use", "/dev/close", "/dev/combat", "/dev/flip", "/dev/settings", "/dev/screen", "/dev/probe", "/dev/sections" -> Dev.handle(ex.getRequestURI().getPath(), body);
+				case "/dev/command", "/dev/lag", "/dev/world", "/dev/items", "/dev/block", "/dev/food", "/dev/mobs", "/dev/player", "/dev/type", "/dev/receive", "/dev/game", "/dev/effects", "/dev/entities", "/dev/blockdata", "/dev/mobsetting", "/dev/focus", "/dev/mobcheck", "/dev/unpause", "/dev/kills", "/dev/record", "/dev/adv", "/dev/where", "/dev/parts", "/dev/waiters", "/dev/findfloor", "/dev/dragonfight", "/dev/raid", "/dev/bossbars", "/dev/sneak", "/dev/attack", "/dev/use", "/dev/close", "/dev/combat", "/dev/flip", "/dev/settings", "/dev/screen", "/dev/probe", "/dev/sections" -> Dev.handle(ex.getRequestURI().getPath(), body);
 				case "/command" -> {
 					List<String> cmds = new java.util.ArrayList<>();
 					if (body.has("commands")) {
@@ -667,6 +667,7 @@ public final class Bridge {
 			}
 			o.addProperty("playerIsOp", mc.player.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER));
 			o.addProperty("singleplayer", mc.hasSingleplayerServer());
+			o.addProperty("yourUser", whereUser(mc));
 		}
 		o.addProperty("watching", Eyes.watching);
 		o.addProperty("agent", Agent.name);
@@ -675,7 +676,7 @@ public final class Bridge {
 		if (id != null) {
 			o.addProperty("uuid", id.toString());
 		} else {
-			o.addProperty("mannequinBound", "no: call mc2p_spawn to get a body");
+			o.addProperty("mannequinBound", Remember.unbound(mc));
 		}
 		Mannequin m = Avatar.entity();
 		if (m != null) {
@@ -688,6 +689,9 @@ public final class Bridge {
 			a.addProperty("pitch", round(Motor.pitch()));
 			a.addProperty("facing", facing(Motor.yaw()));
 			a.addProperty("onGround", m.onGround());
+			if (Motor.sneakLocked) {
+				a.addProperty("sneaking", "on until [sneakOff]");
+			}
 			a.addProperty("inWater", m.isInWater());
 			a.addProperty("health", round(m.getHealth()));
 			a.addProperty("holding", Inventory.held().isEmpty() ? "nothing" : Inventory.held().getCount() + " " + Inventory.name(Inventory.held()));
@@ -706,13 +710,36 @@ public final class Bridge {
 			o.add("mannequin", a);
 			Body.remember(a);
 		} else if (id != null) {
-			o.addProperty("mannequinNote", Body.outOfRange().replace("; nothing ran", "") + "; lastKnown is where it was");
 			JsonObject last = Body.lastKnown();
+			o.addProperty("mannequinNote", Body.outOfRange().replace("; nothing ran", "") + (last != null ? "; lastKnown is where it was" : ""));
 			if (last != null) {
+				last.remove("distanceToPlayer"); // as of then, beside a note that gives today's
+				last.remove("simulated");
 				o.add("lastKnown", last);
 			}
 		}
 		return o;
+	}
+
+	/**
+	 * Where the local player is: coordinates, and from the mannequin the distance, the way there and the yaw to face
+	 * (2026-12-22: at any time, since the mannequin only plays near them anyway).
+	 */
+	static String whereUser(Minecraft mc) {
+		Vec3 u = mc.player.position();
+		String at = String.format(java.util.Locale.ROOT, "at %.0f %.0f %.0f", Math.floor(u.x), Math.floor(u.y), Math.floor(u.z));
+		Mannequin m = Avatar.entity();
+		if (m == null) {
+			return at;
+		}
+		Vec3 d = u.subtract(Motor.serverPos(m));
+		double flat = Math.hypot(d.x, d.z);
+		String height = Math.abs(d.y) < 1 ? "" : String.format(java.util.Locale.ROOT, ", %.0f %s", Math.abs(d.y), d.y > 0 ? "up" : "down");
+		if (flat < 1) {
+			return at + ", right where you are" + height;
+		}
+		float yaw = (float) Math.toDegrees(Math.atan2(-d.x, d.z));
+		return String.format(java.util.Locale.ROOT, "%s, %.0f blocks %s of you (yaw %.0f)%s", at, flat, facing(yaw).replaceFirst(" .*", ""), wrap(yaw), height);
 	}
 
 	static String facing(float yaw) {

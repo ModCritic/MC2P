@@ -33,6 +33,7 @@ public final class Body {
 	private static long lastSourceMs;
 	private static boolean loaded, everLoaded, dead;
 	private static @Nullable Vec3 lastPos;
+	private static @Nullable String lastDim;
 	private static @Nullable JsonObject lastKnown;
 	private static long lastKnownMs;
 	/** Hits each player other than the local player has landed on this mannequin since it spawned. */
@@ -161,6 +162,9 @@ public final class Body {
 				loaded = false; // the death event already said so
 			} else if (loaded) {
 				loaded = false;
+				if (lastPos != null && lastDim != null) {
+					Remember.at(lastDim, lastPos); // to the block: /mc2p tp looks for it there
+				}
 				String far = lastPos != null && mc.player != null
 					? String.format(Locale.ROOT, " (your user is %.0f blocks away)", mc.player.position().distanceTo(lastPos)) : "";
 				Events.addUrgent("you're out of your user's range" + far + "; nothing you send runs until they come back", null);
@@ -205,6 +209,7 @@ public final class Body {
 			lastHealth = m.getHealth();
 		}
 		lastPos = m.position();
+		lastDim = m.level().dimension().identifier().toString();
 		float h = m.getHealth();
 		if (h < lastHealth - 0.01f && System.currentTimeMillis() < creativeHealUntil) {
 			return; // keep the health from before a creative player's hit until the heal-back lands
@@ -476,6 +481,18 @@ public final class Body {
 			: e instanceof net.minecraft.world.entity.Mob ? Mobs.label(e) : BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).getPath();
 	}
 
+	/** Where a body that was just summoned should be, until it's seen there; null after a rebind. */
+	private static Spawn.@Nullable Place spawnedAt;
+
+	/** Another body: nothing known about the last one holds. "Dead" used to stay on until the new one loaded (2026-12-18). */
+	static void newBody(Spawn.@Nullable Place place) {
+		dead = loaded = everLoaded = false;
+		lastHealth = -1;
+		lastPos = null;
+		lastKnown = null;
+		spawnedAt = place;
+	}
+
 	/** Bridge.status: remember the last full report, and hand it back, marked stale, while out of range. */
 	static void remember(JsonObject mannequin) {
 		lastKnown = mannequin.deepCopy();
@@ -532,8 +549,18 @@ public final class Body {
 			return "the mannequin is dead; mc2p_spawn makes a new one (its items were dropped where it died)";
 		}
 		Minecraft mc = Minecraft.getInstance();
-		String far = lastPos != null && mc.player != null
-			? String.format(Locale.ROOT, " (your user is %.0f blocks away)", mc.player.position().distanceTo(lastPos)) : "";
-		return "the mannequin is out of your user's range or dead" + far + "; nothing ran";
+		if (spawnedAt != null && !everLoaded && mc.player != null) {
+			return String.format(Locale.ROOT, "your new body is alive %s, at about %.0f %.0f %.0f, but not loaded: that's %.0f blocks from your user. "
+				+ "It loads when they come near, or they can teleport it to them by typing /mc2p tp; nothing ran", spawnedAt.where(), spawnedAt.at().x, spawnedAt.at().y, spawnedAt.at().z,
+				spawnedAt.at().distanceTo(mc.player.position()));
+		}
+		double away = lastPos != null && mc.player != null ? mc.player.position().distanceTo(lastPos) : 0;
+		if (away > (simulationDistance(mc) + 2) * 16) {
+			// Nothing runs a body that far off, so it can't have died there.
+			return String.format(Locale.ROOT, "your user is %.0f blocks away, too far for the game to run your body: it's standing where you left it, out of your user's range. "
+				+ "They can come back, or teleport it to them by typing /mc2p tp; nothing ran", away);
+		}
+		String far = away > 0 ? String.format(Locale.ROOT, " (your user is %.0f blocks away)", away) : "";
+		return "the mannequin is out of your user's range or dead" + far + "; they can teleport it to them by typing /mc2p tp; nothing ran";
 	}
 }

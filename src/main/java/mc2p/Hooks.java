@@ -105,8 +105,8 @@ final class Hooks implements AgentHooks {
 	}
 
 	@Override
-	public long replySeq(String key) {
-		return Feedback.firstWaiting(key);
+	public long replySeq(String key, Component message) {
+		return Feedback.firstWaiting(key, message);
 	}
 
 	@Override
